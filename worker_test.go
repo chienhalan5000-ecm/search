@@ -7,6 +7,7 @@ import (
 	"math/rand"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -14,6 +15,7 @@ import (
 	"time"
 	"uuid"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/twmb/franz-go/pkg/kadm"
 	"github.com/twmb/franz-go/pkg/kgo"
 	tracepb "go.opentelemetry.io/proto/otlp/trace/v1"
@@ -79,27 +81,32 @@ func TestSampleEventIsUnknownInProduction(t *testing.T) {
 func TestBrokenMessageGoesToTheDeadLetterTopic(t *testing.T) {
 	e := newEnv(t)
 	e.exec("ALTER TABLE dev_ping ADD CONSTRAINT not_666 CHECK (version <> 666)")
-	e.ready("worker")
+	p := e.ready("worker")
 	payload := func(ev event, s string) event { ev.payload = s; return ev }
 	broken := map[string]struct {
 		event  event
 		reason string
 	}{
-		"not JSON":         {payload(pinged(e.idIn(0), 1), canary+"{"), "not valid JSON"},
-		"wrong field type": {payload(pinged(e.idIn(1), 1), `{"id":"`+e.newID().String()+`","version":"`+canary+`"}`), "version"},
-		"wrong id":         {payload(pinged(e.idIn(2), 1), `{"id":"`+canary+`","version":1}`), "payload"},
-		"no id":            {payload(pinged(e.idIn(3), 1), `{"version":1}`), "id"},
-		"no version":       {payload(pinged(e.idIn(4), 1), `{"id":"`+e.newID().String()+`"}`), "version"},
-		"no event_id":      {pinged(e.idIn(5), 1).without("event_id"), "event_id"},
-		"wrong event_id":   {pinged(e.idIn(0), 1).with("event_id", canary), "event_id"},
-		"no type":          {pinged(e.idIn(1), 1).without("type"), "type"},
-		"row refused":      {pinged(e.idIn(2), 666), "not_666"},
+		"not JSON":          {payload(pinged(e.idIn(0), 1), canary+"{"), "not valid JSON"},
+		"wrong field type":  {payload(pinged(e.idIn(1), 1), `{"id":"`+e.newID().String()+`","version":"`+canary+`"}`), "version"},
+		"wrong id":          {payload(pinged(e.idIn(2), 1), `{"id":"`+canary+`","version":1}`), "payload"},
+		"no id":             {payload(pinged(e.idIn(3), 1), `{"version":1}`), "id"},
+		"no version":        {payload(pinged(e.idIn(4), 1), `{"id":"`+e.newID().String()+`"}`), "version"},
+		"no event_id":       {pinged(e.idIn(5), 1).without("event_id"), "event_id"},
+		"wrong event_id":    {pinged(e.idIn(0), 1).with("event_id", canary), "event_id"},
+		"no type":           {pinged(e.idIn(1), 1).without("type"), "type"},
+		"no version header": {pinged(e.idIn(3), 1).without("version"), "header version"},
+		"version 0":         {pinged(e.idIn(4), 1).with("version", "0"), "header version"},
+		"version -1":        {pinged(e.idIn(5), 1).with("version", "-1"), "header version"},
+		"version text":      {pinged(e.idIn(0), 1).with("version", canary), "header version"},
+		"version 2^53":      {pinged(e.idIn(1), 1).with("version", "9007199254740992"), "header version"},
+		"row refused":       {pinged(e.idIn(2), 666), "not_666"},
 	}
 	n := 0
 	for name, b := range broken {
 		b.event = b.event.with("traceparent", "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01").with("test", name)
 		id := uuid.MustParse(b.event.key)
-		publish(t, b.event, pinged(id, 5)) // the event behind it must still arrive
+		publish(t, b.event, pinged(id, 5).with("version", "9007199254740991")) // the event behind it must still arrive
 		n += 2
 		broken[name] = b
 	}
@@ -133,6 +140,10 @@ func TestBrokenMessageGoesToTheDeadLetterTopic(t *testing.T) {
 			t.Errorf("%s: the next event of the key was not handled: version %d", header(r, "test"), got)
 		}
 	}
+	// Trying again helps only when a handler failed, not when the message cannot be read.
+	if got := strings.Count(p.logs(), "event failed, will retry"); got != 4 {
+		t.Errorf("%d retries, want 4, all for the refused row", got)
+	}
 	// An operator must be able to send a repaired message again under the same event_id.
 	if got := e.processed(); got != len(broken) {
 		t.Errorf("%d processed events, want only the %d good ones", got, len(broken))
@@ -140,6 +151,19 @@ func TestBrokenMessageGoesToTheDeadLetterTopic(t *testing.T) {
 	waitFor(t, "counted dead letters", 5*time.Second, func() bool {
 		return e.otlp.metric("ecm.consumer.dead_lettered") == float64(len(broken))
 	})
+}
+
+// The largest message that the relay can send must still fit with the headers of a dead letter.
+func TestLargestMessageCanBeDeadLettered(t *testing.T) {
+	e := newEnv(t)
+	e.ready("worker")
+	ev := pinged(e.newID(), 1)
+	ev.payload += strings.Repeat("x", 999_820-len(ev.payload))
+	publish(t, ev)
+	waitCommitted(t, 1, 15*time.Second)
+	if letters := deadLetters(t); len(letters) != 1 || string(letters[0].Value) != ev.payload {
+		t.Errorf("%d dead letters, or the payload changed", len(letters))
+	}
 }
 
 func TestRetrySucceedsBeforeTheLimit(t *testing.T) {
@@ -158,9 +182,9 @@ func TestRetrySucceedsBeforeTheLimit(t *testing.T) {
 
 func TestBrokenPartitionDoesNotHoldUpOthers(t *testing.T) {
 	e := newEnv(t)
+	e.exec("ALTER TABLE dev_ping ADD CONSTRAINT not_666 CHECK (version <> 666)")
 	e.ready("worker")
-	bad := pinged(e.idIn(0), 1)
-	bad.payload = "{"
+	bad := pinged(e.idIn(0), 666)
 	publish(t, bad, bad, bad, bad, bad)
 	var good []event
 	for range 500 {
@@ -350,6 +374,42 @@ func TestStopWhileTheDatabaseHangs(t *testing.T) {
 	publish(t, pinged(e.newID(), 2))
 	time.Sleep(time.Second)
 	t.Logf("stopped in %s", p.stop())
+}
+
+// The worst case: the last event, the offset commit, leaving the group, the database and the collector all run into their
+// limits. They have to add up to less than the 9 seconds after which the process gives up with exit code 1.
+func TestStopWhenNothingAnswers(t *testing.T) {
+	e := newEnv(t)
+	collector := &proxy{}
+	check(t, collector.listen("127.0.0.1:0", strings.TrimPrefix(e.otlp.URL, "http://")))
+	p := e.ready("worker", "OTEL_EXPORTER_OTLP_ENDPOINT", "http://"+collector.addr)
+	kafkaLink.set(noCommit) // so there is an offset left to commit
+	publish(t, pinged(e.newID(), 1))
+	waitFor(t, "the first event", 10*time.Second, func() bool { return e.processed() == 1 })
+	e.pg.set(hang)
+	publish(t, pinged(e.newID(), 1))
+	waitFor(t, "the event to be in work", 5*time.Second, func() bool { return e.otlp.metric("ecm.consumer.delay") > 0 })
+	kafkaLink.set(hang)
+	collector.set(hang)
+	t.Logf("stopped in %s", p.stop())
+}
+
+// While the worker gives partitions away it cannot stop polling. Its other events must know about the stop all the same.
+func TestStopDuringARebalanceWhileTheDatabaseHangs(t *testing.T) {
+	e := newEnv(t)
+	p := e.ready("worker")
+	e.pg.set(hang)
+	for i := range int32(partitions) {
+		publish(t, pinged(e.idIn(i), 1))
+	}
+	waitFor(t, "the events to be in work", 5*time.Second, func() bool { return e.otlp.metric("ecm.consumer.lag") == partitions })
+	e.start("worker")
+	waitFor(t, "the rebalance", 10*time.Second, func() bool { return strings.Contains(p.logs(), "giving partitions away") })
+	t.Logf("stopped in %s", p.stop())
+	_, log, _ := strings.Cut(p.logs(), `"msg":"stopping"`)
+	if n := strings.Count(log, "event waits"); n > partitions {
+		t.Errorf("%d attempts ended after the stop, at most %d were running: new ones began", n, partitions)
+	}
 }
 
 // sequence publishes versions 1..n of several ids, mixed, from its own goroutine. A part of the messages comes twice, as
@@ -543,42 +603,142 @@ func TestRandomFaults(t *testing.T) {
 	t.Logf("%d messages, %d events, faults %v", total, versions*len(ids), faults)
 }
 
-// TestBenchConsume measures, it checks nothing: docker exec -e SEARCH_BENCH=1 ... go test -run TestBenchConsume -v .
-func TestBenchConsume(t *testing.T) {
+// records returns n events with size extra bytes, spread over the partitions of all topics.
+func (e *env) records(n int, partitions int32, size int) (records []*kgo.Record) {
+	for i := range n {
+		ev := pinged(e.newID(), 1)
+		ev.payload = strings.Replace(ev.payload, canary, strings.Repeat("x", size), 1)
+		r := &kgo.Record{Topic: topics[i%len(topics)], Partition: int32(i/len(topics)) % partitions, Key: []byte(ev.key), Value: []byte(ev.payload)}
+		for k, v := range ev.headers {
+			r.Headers = append(r.Headers, kgo.RecordHeader{Key: k, Value: []byte(v)})
+		}
+		records = append(records, r)
+	}
+	return records
+}
+
+// The container has 192 MB.
+const memoryLimit = 130
+
+// What a worker holds while it cannot work must fit its container, also with the topics that ECM-9 adds. To the worker
+// one topic with 30 partitions is the same as 5 topics with 6.
+func TestMemoryOfABlockedWorker(t *testing.T) {
+	e := newEnv(t)
+	withoutRaceDetector(t)
+	_, err := admin.DeleteTopics(t.Context(), topic)
+	check(t, err)
+	createTopic(t, topic, 30)
+	// The relay does not compress. A publisher that does must not break the limit: a small fetch then has large messages.
+	compressing, err := kgo.NewClient(kgo.SeedBrokers(os.Getenv("TEST_KAFKA_ADMIN")), kgo.RecordPartitioner(kgo.ManualPartitioner()),
+		kgo.ProducerBatchCompression(kgo.SnappyCompression()))
+	check(t, err)
+	defer compressing.Close()
+	check(t, compressing.ProduceSync(t.Context(), e.records(300, 30, 900_000)...).FirstErr())
+	e.pg.set(down)
+	p := e.start("worker", "GOMEMLIMIT", "100MiB")
+	waitFor(t, "all partitions to have work", 20*time.Second, func() bool { return e.otlp.metric("ecm.consumer.lag") == 300 })
+	time.Sleep(3 * time.Second) // what would come on top comes now
+	if peak := p.peakMemory(); peak > memoryLimit {
+		t.Errorf("peak %d MB, want at most %d", peak, memoryLimit)
+	} else {
+		t.Logf("peak %d MB", peak)
+	}
+	e.pg.set(open)
+	waitCommitted(t, 300, 60*time.Second)
+}
+
+// Small events that wait must not keep the large ones in memory that came with them and are done.
+func TestMemoryWhileOnePartitionWaits(t *testing.T) {
+	e := newEnv(t)
+	withoutRaceDetector(t)
+	p := e.ready("worker", "GOMEMLIMIT", "100MiB")
+	waiting := e.idIn(0)
+	publish(t, pinged(waiting, 1))
+	waitCommitted(t, 1, 10*time.Second)
+	tx, err := e.db.Begin(t.Context())
+	check(t, err)
+	defer tx.Rollback(t.Context())
+	_, err = tx.Exec(t.Context(), "SELECT FROM dev_ping WHERE id = $1 FOR UPDATE", waiting)
+	check(t, err)
+	const rounds = 200
+	for v := range rounds {
+		batch := []event{pinged(waiting, v+2)}
+		for i := int32(1); i <= 4; i++ {
+			large := pinged(e.idIn(i), 1)
+			large.payload = strings.Replace(large.payload, canary, strings.Repeat("x", 200_000), 1)
+			batch = append(batch, large)
+		}
+		publish(t, batch...)
+	}
+	waitFor(t, "the other partitions", 30*time.Second, func() bool { return e.processed() == 1+4*rounds })
+	if peak := p.peakMemory(); peak > memoryLimit {
+		t.Errorf("peak %d MB, want at most %d", peak, memoryLimit)
+	} else {
+		t.Logf("peak %d MB", peak)
+	}
+	check(t, tx.Rollback(t.Context()))
+	waitCommitted(t, 1+5*rounds, 30*time.Second)
+}
+
+// TestBench measures, it checks nothing: docker exec -e SEARCH_BENCH=1 ... go test -run TestBench -v .
+func TestBench(t *testing.T) {
 	if os.Getenv("SEARCH_BENCH") == "" {
 		t.Skip("SEARCH_BENCH is not set")
 	}
+	withoutRaceDetector(t)
 	for _, c := range []struct {
 		name       string
 		n          int
 		partitions int32
 		size       int
+		blocked    bool
 	}{
-		{"one partition", 30_000, 1, 0},
-		{"six partitions", 30_000, 6, 0},
-		{"six partitions, 900 kB each", 300, 6, 900_000},
+		{"one partition", 30_000, 1, 0, false},
+		{"all partitions", 30_000, 6, 0, false},
+		{"all partitions, 900 kB each", 300, 6, 900_000, false},
+		{"all partitions, 900 kB each, database away for 20 s", 300, 6, 900_000, true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			e := newEnv(t)
-			var records []*kgo.Record
-			for i := range c.n {
-				ev := pinged(e.newID(), 1)
-				ev.payload = strings.Replace(ev.payload, canary, strings.Repeat("x", c.size), 1)
-				r := &kgo.Record{Topic: topic, Partition: int32(i) % c.partitions, Key: []byte(ev.key), Value: []byte(ev.payload)}
-				for k, v := range ev.headers {
-					r.Headers = append(r.Headers, kgo.RecordHeader{Key: k, Value: []byte(v)})
-				}
-				records = append(records, r)
+			check(t, kafka.ProduceSync(context.Background(), e.records(c.n, c.partitions, c.size)...).FirstErr())
+			if c.blocked {
+				e.pg.set(down)
 			}
-			check(t, kafka.ProduceSync(context.Background(), records...).FirstErr())
-			p := e.ready("worker", "GOMEMLIMIT", "100MiB")
+			p := e.start("worker", "GOMEMLIMIT", "100MiB")
+			if c.blocked {
+				time.Sleep(20 * time.Second)
+				t.Logf("peak %d MB while blocked", p.peakMemory())
+				e.pg.set(open)
+			}
+			waitFor(t, "ready", 30*time.Second, func() bool { return p.status("/readyz") == 200 })
 			took := waitFor(t, "all", 10*time.Minute, func() bool { return e.processed() == c.n })
-			status, err := os.ReadFile(fmt.Sprintf("/proc/%d/status", p.cmd.Process.Pid))
-			check(t, err)
-			_, peak, _ := strings.Cut(string(status), "VmHWM:")
-			peak, _, _ = strings.Cut(peak, "\n")
-			t.Logf("%d events in %s, %.0f per second, peak RSS %s", c.n, took.Round(time.Millisecond),
-				float64(c.n)/took.Seconds(), strings.TrimSpace(peak))
+			t.Logf("%d events in %s, %.0f per second, peak %d MB", c.n, took.Round(time.Millisecond),
+				float64(c.n)/took.Seconds(), p.peakMemory())
 		})
 	}
+	t.Run("delay of single events", func(t *testing.T) {
+		e := newEnv(t)
+		e.exec("ALTER TABLE audit ADD at timestamptz DEFAULT clock_timestamp()")
+		e.ready("worker", "GOMEMLIMIT", "100MiB")
+		id := e.newID()
+		sent := map[int64]time.Time{}
+		for v := range int64(300) {
+			sent[v+1] = time.Now()
+			publish(t, pinged(id, int(v+1)))
+			time.Sleep(20 * time.Millisecond)
+		}
+		waitFor(t, "all", 30*time.Second, func() bool { return e.processed() == 300 })
+		rows, err := e.db.Query(t.Context(), "SELECT version, at FROM audit")
+		check(t, err)
+		var delays []time.Duration
+		var version int64
+		var at time.Time
+		_, err = pgx.ForEachRow(rows, []any{&version, &at}, func() error {
+			delays = append(delays, at.Sub(sent[version]))
+			return nil
+		})
+		check(t, err)
+		slices.Sort(delays)
+		t.Logf("median %s, 99%% %s, max %s", delays[150], delays[297], delays[299])
+	})
 }

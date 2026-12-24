@@ -24,13 +24,17 @@ import (
 var topics = []string{"pricing.events"}
 
 func handlers(cfg *platform.Config) map[string]platform.Handler {
-	if cfg.Env != "dev" {
-		return nil
+	all := map[string]platform.Handler{
+		// Real events go here.
 	}
-	return map[string]platform.Handler{"pricing.dev.pinged": ping.Pinged}
+	if cfg.Env == "dev" {
+		all["pricing.dev.pinged"] = ping.Pinged
+	}
+	return all
 }
 
 func routes(mux *http.ServeMux, cfg *platform.Config, service *ping.Service) {
+	// Real routes go here.
 	if cfg.Env == "dev" {
 		platform.Handle(mux, "GET /dev/ping/{id}", service.Get)
 	}
@@ -63,7 +67,8 @@ func run(command string) error {
 	}
 	stop, cancel := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer cancel()
-	// Everything below stops in less time. This is for what nobody thought of: Docker sends SIGKILL after 10 seconds.
+	// Docker sends SIGKILL after 10 seconds. The limits of everything below add up to 8.5 seconds: the running events 6,
+	// Kafka 1.5 (HTTP has 7 at the same time), the database 0.5, telemetry 0.5. This is for what nobody thought of.
 	context.AfterFunc(stop, func() {
 		time.AfterFunc(9*time.Second, func() {
 			slog.Error("shutdown took too long")

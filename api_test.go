@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/hex"
 	"encoding/json"
 	"net/http"
@@ -10,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	tracepb "go.opentelemetry.io/proto/otlp/trace/v1"
 )
 
 func TestHealthAndReadiness(t *testing.T) {
@@ -17,8 +20,11 @@ func TestHealthAndReadiness(t *testing.T) {
 		t.Run(command, func(t *testing.T) {
 			e := newEnv(t)
 			p := e.ready(command)
-			if got := p.status("/healthz"); got != 200 {
-				t.Errorf("healthz = %d, want 200", got)
+			for _, path := range []string{"/healthz", "/readyz"} {
+				resp, body := p.request("GET", path)
+				if resp.StatusCode != 200 || body != `{"status":"ok"}` || resp.Header.Get("Content-Type") != "application/json" {
+					t.Errorf("%s: %d %v %s", path, resp.StatusCode, resp.Header, body)
+				}
 			}
 			healthcheck := exec.Command(searchBin, "healthcheck")
 			healthcheck.Env = []string{"HTTP_ADDR=" + p.addr}
@@ -126,11 +132,12 @@ func TestErrorsAreProblemsWithoutInternals(t *testing.T) {
 	}
 	problemOf(404, "GET", "/nothing")
 	problemOf(404, "GET", "/dev/ping/"+id)
-	problemOf(400, "GET", "/dev/ping/42")
+	problemOf(422, "GET", "/dev/ping/42")
+	problemOf(400, "GET", "/dev/ping/"+id+"?colour=%zz")
 	if _, resp := problemOf(405, "POST", "/healthz"); resp.Header.Get("Allow") != "GET, HEAD" {
 		t.Errorf("Allow = %q", resp.Header.Get("Allow"))
 	}
-	if got, _ := problemOf(400, "GET", "/dev/ping/"+id+"?colour=red"); !strings.Contains(got.Detail, "colour") {
+	if got, _ := problemOf(422, "GET", "/dev/ping/"+id+"?colour=red"); !strings.Contains(got.Detail, "colour") {
 		t.Errorf("detail does not name the unknown field: %q", got.Detail)
 	}
 
@@ -141,6 +148,31 @@ func TestErrorsAreProblemsWithoutInternals(t *testing.T) {
 	}
 	e.pg.set(down)
 	problemOf(503, "GET", "/dev/ping/"+id)
+}
+
+// A client that hangs up is not a failure of the service.
+func TestClientThatHangsUpIsNotLoggedAsAnError(t *testing.T) {
+	e := newEnv(t)
+	p := e.ready("api")
+	tx, err := e.db.Begin(t.Context())
+	check(t, err)
+	defer tx.Rollback(t.Context())
+	_, err = tx.Exec(t.Context(), "LOCK TABLE dev_ping")
+	check(t, err)
+	ctx, hangUp := context.WithCancel(t.Context())
+	req, err := http.NewRequestWithContext(ctx, "GET", "http://"+p.addr+"/dev/ping/"+e.newID().String(), nil)
+	check(t, err)
+	time.AfterFunc(time.Second, hangUp)
+	if _, err := http.DefaultClient.Do(req); err == nil {
+		t.Fatal("the request got an answer, the test proves nothing")
+	}
+	waitFor(t, "the span", 5*time.Second, func() bool { return len(e.otlp.named("GET /dev/ping/{id}")) == 1 })
+	if span := e.otlp.named("GET /dev/ping/{id}")[0]; span.Status.GetCode() != tracepb.Status_STATUS_CODE_UNSET || attribute(span, "http.response.status_code") != "" {
+		t.Errorf("span: %v %v", span.Status, span.Attributes)
+	}
+	if log := p.logs(); strings.Contains(log, `"level":"ERROR"`) {
+		t.Errorf("the log has an error:\n%s", log)
+	}
 }
 
 func TestReadPing(t *testing.T) {

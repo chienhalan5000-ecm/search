@@ -17,6 +17,8 @@ import (
 	"go.opentelemetry.io/otel/trace"
 )
 
+const flushTimeout = 500 * time.Millisecond
+
 var (
 	tracer     = otel.Tracer("ecm/platform")
 	propagator = propagation.TraceContext{}
@@ -49,7 +51,7 @@ func StartTelemetry(cfg *Config) (flush func(), err error) {
 	otel.SetTracerProvider(traces)
 	otel.SetMeterProvider(meters)
 	return func() {
-		ctx, cancel := context.WithTimeout(ctx, time.Second)
+		ctx, cancel := context.WithTimeout(ctx, flushTimeout)
 		defer cancel()
 		traces.Shutdown(ctx)
 		meters.Shutdown(ctx)

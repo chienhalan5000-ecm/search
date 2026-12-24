@@ -66,16 +66,14 @@ func TestMain(m *testing.M) {
 	dir, err := os.MkdirTemp("", "search")
 	must(err)
 	searchBin = filepath.Join(dir, "search")
-	build := []string{"build", "-race", "-o", searchBin, "."}
-	if os.Getenv("SEARCH_BENCH") != "" { // which measures the program and not the race detector
-		build = []string{"build", "-o", searchBin, "."}
-	}
-	if out, err := exec.Command("go", build...).CombinedOutput(); err != nil {
+	if out, err := exec.Command("go", "build", "-race", "-o", searchBin, ".").CombinedOutput(); err != nil {
 		fmt.Fprintf(os.Stderr, "build: %s\n", out)
 		os.Exit(1)
 	}
 	must(kafkaLink.listen(":9094", os.Getenv("TEST_KAFKA_PROXIED")))
-	kafka, err = kgo.NewClient(kgo.SeedBrokers(os.Getenv("TEST_KAFKA_ADMIN")), kgo.RecordPartitioner(kgo.ManualPartitioner()))
+	kafka, err = kgo.NewClient(kgo.SeedBrokers(os.Getenv("TEST_KAFKA_ADMIN")), kgo.RecordPartitioner(kgo.ManualPartitioner()),
+		kgo.ProducerBatchCompression(kgo.NoCompression()), // like the relay
+		kgo.MetadataMinAge(50*time.Millisecond))           // or a new topic can take 5 seconds to be seen
 	must(err)
 	admin = kadm.NewClient(kafka)
 	must(createRoles())
@@ -248,7 +246,8 @@ func resetKafka(t testing.TB) {
 		_, err := req.RequestWith(ctx, kafka)
 		check(t, err)
 	}
-	deleted, err := admin.DeleteTopics(ctx, topic, dlq)
+	all := append([]string{dlq}, topics...)
+	deleted, err := admin.DeleteTopics(ctx, all...)
 	check(t, err)
 	for _, d := range deleted {
 		if d.Err != nil && !errors.Is(d.Err, kerr.UnknownTopicOrPartition) {
@@ -258,9 +257,11 @@ func resetKafka(t testing.TB) {
 	if _, err := admin.DeleteGroup(ctx, group); err != nil && !errors.Is(err, kerr.GroupIDNotFound) {
 		t.Fatal(err)
 	}
-	createTopic(t, topic, partitions)
+	for _, name := range topics {
+		createTopic(t, name, partitions)
+	}
 	createTopic(t, dlq, 1)
-	kafka.PurgeTopicsFromClient(topic, dlq) // it remembers the ids of the deleted ones
+	kafka.PurgeTopicsFromClient(all...) // it remembers the ids of the deleted ones
 }
 
 func createTopic(t testing.TB, name string, n int32) {
@@ -412,7 +413,7 @@ func (e *env) settings() map[string]string {
 		"OTEL_EXPORTER_OTLP_ENDPOINT": e.otlp.URL,
 		"OTEL_BSP_SCHEDULE_DELAY":     "50",
 		"OTEL_METRIC_EXPORT_INTERVAL": "100",
-		"GORACE":                      "halt_on_error=1 exitcode=66",
+		"GORACE":                      "halt_on_error=1 exitcode=66 atexit_sleep_ms=0",
 	}
 }
 
@@ -484,6 +485,28 @@ func (e *env) ready(command string, overrides ...string) *process {
 	p := e.start(command, overrides...)
 	waitFor(e.t, command+" to be ready", 30*time.Second, func() bool { return p.status("/readyz") == 200 })
 	return p
+}
+
+// withoutRaceDetector makes the test start the program as it is in the image. The race detector needs many times the memory.
+func withoutRaceDetector(t testing.TB) {
+	t.Helper()
+	race := searchBin
+	t.Cleanup(func() { searchBin = race })
+	searchBin = filepath.Join(t.TempDir(), "search")
+	if out, err := exec.Command("go", "build", "-o", searchBin, ".").CombinedOutput(); err != nil {
+		t.Fatalf("build: %s", out)
+	}
+}
+
+// peakMemory is the largest resident set so far, in MB.
+func (p *process) peakMemory() int {
+	p.t.Helper()
+	status, err := os.ReadFile(fmt.Sprintf("/proc/%d/status", p.cmd.Process.Pid))
+	check(p.t, err)
+	_, peak, _ := strings.Cut(string(status), "VmHWM:")
+	kB, err := strconv.Atoi(strings.Fields(peak)[0])
+	check(p.t, err)
+	return kB / 1000
 }
 
 func (p *process) logs() string {

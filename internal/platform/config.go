@@ -1,5 +1,8 @@
 // Package platform is the part that every Go service of ECM shares: settings, telemetry, HTTP and the Kafka consumer.
 // It knows nothing about search. Other services copy this folder unchanged.
+//
+// The consumer needs the table processed_event in the database of the service, with the right to insert for the app role.
+// Copy it from the first migration in db/migrations.
 package platform
 
 import (

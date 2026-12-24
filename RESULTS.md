@@ -6,15 +6,17 @@ SASL SCRAM-SHA-512, ACLs as on the platform), Go 1.27.5, dbmate 2.39.0.
 
 ## Tests
 
-    test/run.sh go test -race -count=3 -v ./...
+After the changes of the review (see below):
 
-    99 x PASS, 0 x FAIL, 0 x DATA RACE        (33 tests, 3 times; the benchmark is skipped)
-    26452 messages, 24000 events, faults map[Kafka down:6 PostgreSQL down:6 kill:3 offset commits lost:3 stop:2]   (each time)
-    ok  	github.com/chienhalan5000-ecm/search	730.272s
-    ok  	github.com/chienhalan5000-ecm/search/internal/platform	1.021s
+    test/run.sh go test -race -count=2 -timeout 20m -v ./...
 
-After that the fetch size was made smaller (see "Bugs"), and the suite ran once more: 33 x PASS, 250.751s. The last change, to
-end the process when the HTTP server fails, was followed by the API tests only.
+    82 x PASS, 0 x FAIL, 0 x DATA RACE        (41 tests, twice; the benchmark is skipped)
+    26452 messages, 24000 events, faults map[Kafka down:6 PostgreSQL down:8 kill:4 offset commits lost:4 stop:2]   (each time)
+    ok  	github.com/chienhalan5000-ecm/search	497.237s
+    ok  	github.com/chienhalan5000-ecm/search/internal/platform	17.189s
+
+The last edits after that were comments and a line break. Once more on the final code: 41 x PASS, 264.180s and 9.230s.
+`test/run.sh check` found nothing.
 
 The tests start the real binary, built with the race detector. After every process the harness checks its log: no race, no
 password, nothing from a payload, every line is JSON.
@@ -23,7 +25,7 @@ password, nothing from a payload, every line is JSON.
 |---|---|---|---|
 | Same event twice | `SameEventTwice` | Sent 3 times | |
 | Old version after new | `OldVersionAfterNew` | 1, 3, 2, 3 | |
-| Broken message to `search.dlq` | `BrokenMessageGoesTo...` | 9 kinds: JSON, fields, headers, refused row. Key, value and headers compared | |
+| Broken message to `search.dlq` | `BrokenMessageGoesTo...` | 14 kinds: JSON, fields, headers, refused row. Only the refused row is tried 5 times. Key, value and headers compared | |
 | Bounded retry | `RetrySucceedsBeforeTheLimit` | The cause goes away after the first failure | |
 | One bad partition stops no other | `BrokenPartitionDoesNot...` | 5 broken messages next to 500 good ones | 0.4 to 0.5 s for the 500 |
 | Dead letter cannot be written | `MissingDeadLetterTopicBlocks` | Topic deleted, later created | Nothing lost |
@@ -35,11 +37,33 @@ password, nothing from a payload, every line is JSON.
 | More events than fit | `Backlog` | 3,000 in one partition | In order |
 | `traceparent` is the parent | `TraceparentIsTheParent...` | Compared in a fake collector; also missing and malformed | |
 | Kafka away, wrong password, missing right | `KafkaOutage`, `WrongKafkaPassword`, `MissingKafkaRights` | Proxy, wrong file, ACL removed | Outage and right recover without a restart |
-| SIGTERM | `Stop...` (5 tests) | Running request, running event, silent database, no collector, group waiting for a dead worker | At most 7 s |
+| SIGTERM | `Stop...` (6 tests) | Running request, running event, silent database, no collector, group waiting for a dead worker, stop during a rebalance, everything silent at once | At most 8.0 s |
+| Who is to blame | `WhoIsToBlame` | Real refusals of PostgreSQL (21000, 44000, 54000, P0001), values that pgx cannot encode or scan, another store away | The last one waits, the others are dead letters without the value |
+| Largest message | `LargestMessageCanBeDeadLettered` | 999,820 bytes of payload | |
+| Memory | `MemoryOfABlockedWorker`, `MemoryWhileOnePartitionWaits` | 300 events of 900 kB, 30 partitions, database away; small events that wait next to large ones that are done | 79 to 96 MB, 31 MB |
 | Everything together | `RandomFaults` | 40 s, two workers | In order, nothing lost |
 | API | `ErrorsAreProblems...`, `HealthAndReadiness`, `BadSetting...`, `MigrationsUpDownUp` and others | | `/readyz` answers 503 within 3 s when the database is silent |
 
-A process built with the race detector sleeps 1 s when it ends, so real stops are 1 s shorter than the test prints.
+### Review of the skeleton
+
+An independent review found these points. Each got a test that failed first, except where the table says so.
+
+| Finding | Failing test before the fix | Now |
+|---|---|---|
+| SQLSTATE 21, 44, 54, P0 block a partition for ever | `WhoIsToBlame`: no dead letter after 8 s, for all four | Dead letter after 5 attempts |
+| An outage of another store is blamed on the message | `WhoIsToBlame`: dead letter "product view: unavailable" | `ErrUnavailable`: the partition waits |
+| A message that cannot be read is tried 5 times; `version` is not checked | `BrokenMessage`: 36 retries, want 4; 9 dead letters, want 14 | At once; `version` is 1 to 2^53-1 |
+| A payload near 1 MB cannot be dead-lettered | `LargestMessage`: not finished after 15 s | `ProducerBatchMaxBytes(1<<20)` |
+| Memory above the limit | See "Memory" | 512 kB per partition, counted in bytes |
+| Values in the log and in `dlq_reason` | `WhoIsToBlame`: `unable to encode []string{"0901234567"}`; `PanicInAnHTTPHandler`: `panic: 0901234567` | Hidden, also in errors of `Scan` and in the text of a `RAISE` |
+| A client that hangs up is logged as a 500 | `ClientThatHangsUp`: ERROR in the log, status 500 in the span | Neither |
+| `handlers()` is nil in production | `ProductionHandlesEverythingButTheSample` | Only the sample depends on `APP_ENV`. `routes()` was right already |
+| 422, and JSON from the health endpoints | `ErrorsAreProblems`, `HealthAndReadiness` | As in the contract. A query string that cannot be parsed stays a 400 |
+| Stopping can take 13 s, not 9 | `StopWhenNothingAnswers`: exit code 1 after 9 s | The limits add up to 8.5 s, measured 7.9 to 8.0 s |
+| `processed_event` is not mentioned | No test, it is a comment | In the package comment and the README |
+
+Found on the way: while the worker gives partitions away, its other events did not know about a stop and began new attempts
+(`StopDuringARebalance`: 8 attempts ended after the stop, 6 were running). They end with the stop now.
 
 ### Red first
 
@@ -61,7 +85,7 @@ letter, automatic offset commit. The API tests passed, 13 worker tests failed. T
   server. Both have a limit now.
 - **The `event_id` header went to the log unchecked.** Now only a valid UUID does.
 - **Memory:** a waiting record keeps its whole fetch in memory. With fetches of 8 MB the worker needed 203 to 215 MB for
-  messages of 900 kB, more than its limit. With 1 MB it needs 90 to 98 MB and is not slower.
+  messages of 900 kB, more than its limit. The fetch is 1 MB since then, and since the review a waiting record is a copy.
 - **A cut database connection gave a 500** instead of a 503 on the first request.
 
 ### Breaking the code on purpose
@@ -93,22 +117,64 @@ Each change was made in a copy, and the named test had to fail. All 22 are caugh
 | Show the cause in a 500 | `ErrorsAreProblems` |
 | Cut requests on SIGTERM | `StopFinishesTheRunningRequest` |
 
+Again for the code that the review changed. All 9 are caught:
+
+| Change | Caught by |
+|---|---|
+| Keep the record of the client instead of a copy | `MemoryWhileOnePartitionWaits`: 185 MB |
+| Take 500 records per poll | `MemoryOfABlockedWorker`: 179 MB |
+| Count events instead of bytes | `MemoryOfABlockedWorker`: 302 MB |
+| Do not resume a paused partition | `Backlog` |
+| Let events begin a new attempt after the stop | `StopDuringARebalance` |
+| A limit each for the last commit and for leaving | `StopWhenNothingAnswers` |
+| Accept a `version` above 2^53-1 | `BrokenMessage` |
+| Try an unreadable message again | `BrokenMessage` |
+| Default batch size for dead letters | `LargestMessage` |
+
 "Do not cancel" and "Stop the running transaction" were not caught at first. `BlockedWorker` got a time limit, and
 `StopFinishesTheRunningEvent` was added.
 
 ## Measurements
 
-    docker exec -e SEARCH_BENCH=1 ecm-dev-search-test-go-1 go test -count=1 -v -run TestBenchConsume .
+    docker exec -e SEARCH_BENCH=1 ecm-dev-search-test-go-1 go test -count=3 -v -run TestBench .
 
-Worker without the race detector, `GOMEMLIMIT=100MiB`, one transaction per event, two runs:
+Worker without the race detector, `GOMEMLIMIT=100MiB`, one transaction per event, messages not compressed, like those of the
+relay. For this table `topics` in a copy of `main.go` had 5 topics with 6 partitions each. "Before" is the code before the
+review. Three runs each:
 
-| Backlog | Rate | Peak RSS |
+| | Before | After |
 |---|---|---|
-| 30,000 events in one partition | 1,500 to 1,700/s | 42 MB |
-| 30,000 events in 6 partitions | 6,300/s | 98 to 100 MB |
-| 300 events of 900 kB in 6 partitions | 1,200 to 1,300/s | 90 to 98 MB |
+| 30,000 events, one partition per topic | 4,900 to 5,600/s, 83 to 87 MB | 5,300 to 5,900/s, 88 to 90 MB |
+| 30,000 events, 30 partitions | 5,200 to 5,900/s, 63 MB | 5,700 to 5,900/s, 103 to 105 MB |
+| 300 events of 900 kB, 30 partitions | 910 to 980/s, 37 to 38 MB | 770 to 820/s, 40 to 42 MB |
+| The same, database away for 20 s | 85 MB | 62 to 66 MB |
+| Peak after the database came back | 115 to 117 MB | 87 to 93 MB |
+| Delay of single events, median / 99 % | 1.5 to 1.7 ms / 9 to 14 ms | 1.5 to 1.7 ms / 4 to 16 ms |
 
 The container limit is 192 MB for the worker and 128 MB for the API.
+
+### Memory
+
+The review saw 238 MB. With messages like those of the relay the old code stayed at 85 MB while blocked and 117 MB after. It
+needs compressed messages to pass the limit: Kafka and the client limit a fetch by its compressed size, so 256 kB brought 5
+messages of 900 kB per partition at once. The relay never compresses, but the limit must not depend on that. One run each,
+5 topics, 30 partitions, 300 events of 900 kB, database away for 20 s:
+
+| Option | Compressed with snappy | Not compressed | Delay of single events, median |
+|---|---|---|---|
+| Before: one batch in work, one waiting | 281 MB | 86 MB | 1.8 ms |
+| Pause at the first batch | not measured | 59 MB | 270 ms |
+| Pause at the first batch, `FetchMaxWait` 50 ms, not 500 | 170 MB | 59 MB | 28 ms |
+| 512 kB per partition, 500 records per poll | 179 MB | not measured | not measured |
+| **512 kB per partition, one record per poll** | 91 MB | 66 MB | 1.7 ms |
+
+Pausing at the first batch is simple, but a resumed partition has to wait for the running fetch of the others. With a limit
+in bytes a partition with small events is never paused in normal work. One record per poll is what makes the limit exact:
+the client drops the rest of a fetch when the partition is paused, and reads it again later. The price is about 16 % of the
+rate for messages of 900 kB, and with compressed ones it was 345/s instead of 1,200/s.
+
+One fetch is still unpacked as a whole. A publisher that compresses very well could pass any limit with it. Setting
+`compression.type=uncompressed` on the topics would rule that out; this belongs to the platform.
 
 On the shared stack:
 
@@ -116,7 +182,7 @@ On the shared stack:
 
 | | `search` | `search-worker` |
 |---|---|---|
-| Idle RAM after 60 s (`docker stats`) | 3.3 MiB | 5.7 MiB |
+| Idle RAM after 60 s (`docker stats`) | 5.2 MiB | 6.3 MiB |
 | Container start to "started" in the log | 85 ms | 90 ms, 13 ms more until it is in the group |
 | `docker stop` | not timed | 0.33 s, exit code 0 |
 
@@ -151,8 +217,9 @@ the service for the length of its retries. The price is a queue per partition, p
 **Marked offsets are committed once per second,** not after every event. A crash repeats up to about a second of work, which
 `event_id` makes harmless. An orderly stop or rebalance commits at once and repeats nothing.
 
-**What blames the message:** PostgreSQL errors of class 22 and 23, and errors or panics of the handler on a working connection.
-Everything else waits. In doubt the partition blocks, which shows in `ecm.consumer.delay`.
+**What blames the message:** PostgreSQL errors of class 21, 22, 23, 44, 54 and P0, and errors or panics of the handler on a
+working connection, unless they wrap `ErrUnavailable`. Everything else waits. In doubt the partition blocks, which shows in
+`ecm.consumer.delay`. The consumer does not guess that a network error of a handler is an outage: the handler has to say it.
 
 **Session timeout 15 s,** not the 45 s of the client. It is the time without work after a crash.
 
@@ -162,12 +229,33 @@ attributes that the collector allows.
 **CI runs `test/run.sh`,** not a GitHub service container. The tests need Kafka with SASL, ACLs and a listener that points to
 the test, so PC and CI use the same compose file.
 
+## CI time
+
+The last run of `ci.yml` on `main` took 9 min 39 s: 73 s to start the containers, 136 s for `check`, 361 s for the tests, of which
+267 s are the tests and the rest is compiling. The budget is 2,000 minutes per month.
+
+Done, in the harness only, no test is weaker: the Kafka client of the tests looks at new topics at once (it could wait 5 s per
+test), and a process with the race detector no longer sleeps 1 s when it ends. The suite takes 249 to 264 s on the PC, before
+278 s, although it has 8 more tests that need about 35 s. `t.Parallel` is used in `internal/platform`; in the main package all
+tests share the consumer group and its topics, and the API tests that do not need them take 14 s together.
+
+Not done:
+
+| Option | Saves | Why not |
+|---|---|---|
+| Keep `/go` (modules and build cache) with `actions/cache` | At most about 3 min of compiling. On the PC a second `check` takes 3 s, the first 16 s | The volume must become a folder on the runner that uid 10001 can write. Only a run on GitHub can prove it |
+| Skip the run on `main` after a merge | Half of the runs | Two merged branches would not be tested together. A decision for all repos |
+| Random faults and outages only at night | 100 s | Weakens the check of a pull request |
+
 ## Not proven
 
-- The whole trace with pricing and the relay. The relay was not running; the parent runs it.
+- The whole trace with pricing and the relay in Jaeger. The event itself was checked on the shared stack: `POST /dev/ping` of
+  pricing, 3 s later `GET /dev/ping/{id}` of search answers with the same id and version.
 - `ci.yml` on GitHub. Its commands were run on the PC, except the check for changed migrations, which needs git.
-- More than two workers, more than one topic, more than one Kafka node, and a change of the partition count.
+- More than two workers, more than one Kafka node, and a change of the partition count. Five topics ran only in the benchmark.
 - The worker inside its memory limit under load: the peak is the RSS of the process, without a container limit.
+- A stop in under 9 s when Kafka goes silent in the middle of a rebalance and PostgreSQL is silent too: one more commit runs into
+  its limit, and the process ends itself after 9 s with exit code 1. Its events come again, which is harmless.
 - Days of running. `processed_event` grows without a cleanup (see the comment in the migration).
 - A crash of PostgreSQL itself; its connections were only cut or silent.
 - Image scan with Trivy and OSV-Scanner.

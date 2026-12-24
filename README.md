@@ -11,7 +11,8 @@ One image, two processes:
   for health only.
 
 Both have `/healthz` (the process answers; the container health check) and `/readyz` (PostgreSQL answers and, for the
-worker, it is a member of its group). `search healthcheck` calls `/healthz`, because the image has no shell.
+worker, it is a member of its group). Both answer `{"status":"ok"}`. `search healthcheck` calls `/healthz`, because the
+image has no shell.
 
 ## Run
 
@@ -36,7 +37,7 @@ A missing or wrong setting stops the process with a message that names every pro
 Docker is enough. The tests build the service with the race detector and run it against a real PostgreSQL and Kafka.
 
     test/run.sh up                      # once
-    test/run.sh go test -race ./...     # about 5 minutes; add -run TestSameEventTwice for one test
+    test/run.sh go test -race ./...     # about 4 minutes; add -run TestSameEventTwice for one test
     test/run.sh check                   # format, vet, staticcheck, go.mod, known vulnerabilities
     test/run.sh down
 
@@ -44,7 +45,8 @@ Docker is enough. The tests build the service with the race detector and run it 
 
 - `main.go`: the commands, and the two lists to extend: `routes` for HTTP and `handlers` for events.
 - `internal/ping`: the sample feature. A feature is one package with its HTTP handlers, event handlers and SQL.
-- `internal/platform`: settings, telemetry, HTTP and the Kafka consumer. It knows nothing about search.
+- `internal/platform`: settings, telemetry, HTTP and the Kafka consumer. It knows nothing about search. A service that
+  copies it for a consumer also needs the table `processed_event` from the first migration.
 - `db/migrations`: dbmate, plain SQL, up and down. Never change one that is on `main`.
 - `*_test.go`: the tests of the running service; `harness_test.go` has the database, Kafka, collector and faults.
 
@@ -52,20 +54,33 @@ Docker is enough. The tests build the service with the race detector and run it 
 
 1. Write the test in terms of what goes in (an event, a request) and what comes out.
 2. Add a migration, then a package under `internal` with the handlers.
-3. Register them in `main.go`. For events of another service add its topic to `topics`; the Kafka rights are in
-   `infra/compose/tools/model.py`.
+3. Register them in `main.go`, outside the `if` for `dev`. For events of another service add its topic to `topics`; the
+   Kafka rights are in `infra/compose/tools/model.py`.
 
 An HTTP handler returns its error. A `platform.Problem` is shown to the client; anything else becomes a 500 with a
-`trace_id`, and the cause goes to the log. Use `platform.Query`, which refuses unknown parameters.
+`trace_id`, and the cause goes to the log. Use `platform.Query`, which refuses unknown parameters. Input that can be read
+but is not accepted is a 422, for example a malformed id.
 
 An event handler gets a transaction and must do all its work in it, because it can run more than once. Compare versions in
-the SQL, as `ping.Pinged` does. Error texts must not quote the payload. Then the consumer promises:
+the SQL, as `ping.Pinged` does. Its error decides what happens to the message:
+
+| The handler returns | What happens |
+|---|---|
+| an error of `Decode`, or one that wraps `platform.ErrUnreadable` | `search.dlq` at once |
+| an error that wraps `platform.ErrUnavailable` | the partition waits. Use it when a store other than PostgreSQL, such as MongoDB, does not answer; without it an outage moves good events to `search.dlq` |
+| any other error, or a refusal of PostgreSQL because of the data | 5 attempts in about 3 seconds, then `search.dlq` |
+| a PostgreSQL that is away, full, or lacks a table or a right | the partition waits; the handler has to do nothing |
+
+Error texts go to the log and the dead letter, so they must not quote the payload. Values in errors of pgx are hidden, those
+in errors of `strconv` and other packages are not. The consumer promises:
 
 - An event is stored once, however often it is delivered.
 - Events of one key are handled in order. A failing event holds up only its own partition.
-- After 5 attempts, about 3 seconds, the message goes to `search.dlq` unchanged, with the headers `dlq_reason`, `dlq_topic`,
-  `dlq_partition` and `dlq_offset`. Its `event_id` is not saved, so it can be sent again after a repair.
-- A database that is away, full, or lacks a table or a right is not the fault of the message: the partition waits.
+- A message without a valid `event_id`, `type` or `version` (1 to 2^53-1) goes to `search.dlq` at once. A type without a
+  handler is skipped and counted.
+- A dead letter is the unchanged message with the headers `dlq_reason`, `dlq_topic`, `dlq_partition` and `dlq_offset`. Its
+  `event_id` is not saved, so it can be sent again after a repair.
+- Each partition holds up to about 512 kB of waiting messages, or one larger message.
 
 ## Watch
 

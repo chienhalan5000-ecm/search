@@ -1,6 +1,7 @@
 package platform
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -28,18 +29,19 @@ import (
 )
 
 const (
-	maxAttempts      = 5                      // before a message goes to the dead-letter topic
-	firstRetry       = 200 * time.Millisecond // doubles: about 3 seconds for all attempts
-	maxOutagePause   = 5 * time.Second        // between attempts while the database is away
-	attemptTimeout   = 6 * time.Second        // longer than the statement_timeout of the app role
-	releaseTimeout   = 7 * time.Second        // for the running attempt of a partition that is taken away
-	kafkaTimeout     = 2 * time.Second        // for the last commit and for leaving the group
-	commitInterval   = time.Second            // a crash repeats the work of about this long
-	sessionTimeout   = 15 * time.Second       // after a crash the partitions wait this long for a new worker
-	pollRecords      = 500
-	fetchWait        = 500 * time.Millisecond // a resumed partition can wait this long for its next fetch
-	fetchMaxBytes    = 1 << 20                // a waiting record keeps its whole fetch in memory
+	maxAttempts      = 5                       // before a message goes to the dead-letter topic
+	firstRetry       = 200 * time.Millisecond  // doubles: about 3 seconds for all attempts
+	maxOutagePause   = 5 * time.Second         // between attempts while a store is away
+	attemptTimeout   = 5500 * time.Millisecond // longer than the statement_timeout of the app role, 5 s
+	releaseTimeout   = 6 * time.Second         // for the running attempt of a partition that is taken away
+	kafkaTimeout     = 1500 * time.Millisecond // for the last commit and leaving the group, together
+	commitInterval   = time.Second             // a crash repeats the work of about this long
+	sessionTimeout   = 15 * time.Second        // after a crash the partitions wait this long for a new worker
+	pollRecords      = 1                       // or a compressed fetch could exceed heldMaxBytes by far; a pause drops the rest of it
+	fetchWait        = 500 * time.Millisecond  // a resumed partition can wait this long for its next fetch
+	fetchMaxBytes    = 1 << 20
 	partitionMaxSize = 256 << 10
+	heldMaxBytes     = 512 << 10 // per partition; one with more waiting is paused, so a large message waits alone
 )
 
 // Event is one message of the outbox relay.
@@ -59,21 +61,32 @@ func (e Event) Decode(into any) error {
 	case err == nil:
 		return nil
 	case errors.As(err, &syntax):
-		return fmt.Errorf("payload: not valid JSON at byte %d", syntax.Offset)
+		return fmt.Errorf("%w: payload: not valid JSON at byte %d", ErrUnreadable, syntax.Offset)
 	case errors.As(err, &field):
-		return fmt.Errorf("payload: field %q has the wrong type", field.Field)
+		return fmt.Errorf("%w: payload: field %q has the wrong type", ErrUnreadable, field.Field)
 	default:
-		return errors.New("payload: a field has a value that is not allowed")
+		return fmt.Errorf("%w: payload: a field has a value that is not allowed", ErrUnreadable)
 	}
 }
 
 // Handler stores the result of one event. tx also holds the row that marks the event as done, so both commit or neither.
 // applied is false when the event changes nothing because a newer version is already there. The handler may run again for
-// the same event, so it must not do anything that a rollback does not undo. An error text must not quote the payload.
+// the same event, so it must not do anything that a rollback does not undo.
+//
+// An error leads to a dead letter after 5 attempts, with two exceptions:
+//   - An error that wraps ErrUnreadable leads to one at once. Decode returns such errors.
+//   - An error that wraps ErrUnavailable never does: the partition waits. PostgreSQL is recognised without it. For every
+//     other store, such as MongoDB, the handler must wrap the error itself when the store does not answer. Otherwise an
+//     outage of that store moves good events to the dead-letter topic.
+//
+// The text of an error goes to the log and the dead letter, so it must not quote the payload. ErrorText hides the values
+// in errors of pgx, but not those in errors of other packages, such as strconv.
 type Handler func(ctx context.Context, tx pgx.Tx, e Event) (applied bool, err error)
 
-// errUnavailable marks errors that the message did not cause. They never lead to a dead letter.
-var errUnavailable = errors.New("database unavailable")
+var (
+	ErrUnavailable = errors.New("store unavailable")
+	ErrUnreadable  = errors.New("message cannot be read")
+)
 
 // Consumer handles the events of some topics in one consumer group.
 //
@@ -103,12 +116,13 @@ type topicPartition struct {
 // partition is one goroutine and the records it has to handle. It ends when it runs out of records.
 type partition struct {
 	topicPartition
-	ctx    context.Context // ends when the partition is taken away
+	ctx    context.Context // ends when the partition is taken away or the process stops
 	cancel context.CancelFunc
 	done   chan struct{}
 
 	// Guarded by Consumer.mu.
 	queue   []*kgo.Record
+	held    int // bytes of queue and current
 	paused  bool
 	current *kgo.Record
 	end     int64 // offset after the last record that Kafka has
@@ -159,6 +173,8 @@ func NewConsumer(cfg KafkaConfig, db *pgxpool.Pool, group string, topics []strin
 		// For dead letters.
 		kgo.RequiredAcks(kgo.AllISRAcks()),
 		kgo.ProducerBatchCompression(kgo.NoCompression()), // clients in other languages may not read snappy
+		// The relay sends up to the default of 1,000,012 bytes, and a dead letter has more headers. Kafka takes 1,048,588.
+		kgo.ProducerBatchMaxBytes(1<<20),
 	)
 	return c, err
 }
@@ -181,16 +197,16 @@ func (c *Consumer) Run(stop context.Context) {
 		fetches.EachError(func(topic string, partition int32, err error) {
 			slog.Error("cannot read from Kafka", "topic", topic, "partition", partition, "error", err.Error())
 		})
-		fetches.EachPartition(c.dispatch)
+		fetches.EachPartition(func(fetched kgo.FetchTopicPartition) { c.dispatch(stop, fetched) })
 		c.client.AllowRebalance()
 	}
 	c.client.AllowRebalance()
 	c.release(nil)
-	c.commit(context.Background())
-	// Leaving waits for a rebalance that is going on, and that can wait for the session of a dead worker to end. Close
-	// waits for the same without a limit, so after a timeout only the end of the process is left.
 	ctx, cancel := context.WithTimeout(context.Background(), kafkaTimeout)
 	defer cancel()
+	c.commit(ctx)
+	// Leaving waits for a rebalance that is going on, and that can wait for the session of a dead worker to end. Close
+	// waits for the same without a limit, so after a timeout only the end of the process is left.
 	if err := c.client.LeaveGroupContext(ctx); err != nil {
 		slog.Warn("did not leave the group cleanly", "error", err.Error())
 		return
@@ -207,8 +223,9 @@ func (c *Consumer) commit(ctx context.Context) {
 	}
 }
 
-// dispatch gives records to the goroutine of their partition.
-func (c *Consumer) dispatch(fetched kgo.FetchTopicPartition) {
+// dispatch gives records to the goroutine of their partition. That goroutine sees stop itself, because Run can be waiting
+// for a rebalance then.
+func (c *Consumer) dispatch(stop context.Context, fetched kgo.FetchTopicPartition) {
 	if len(fetched.Records) == 0 {
 		return
 	}
@@ -218,44 +235,70 @@ func (c *Consumer) dispatch(fetched kgo.FetchTopicPartition) {
 	p := c.busy[key]
 	if p == nil {
 		p = &partition{topicPartition: key, done: make(chan struct{})}
-		p.ctx, p.cancel = context.WithCancel(context.Background())
+		p.ctx, p.cancel = context.WithCancel(stop)
 		c.busy[key] = p
 		defer func() { go c.work(p) }()
-	} else if !p.paused {
-		// One batch in work and one waiting are enough. This bounds the memory when the database is slow.
-		p.paused = true
-		c.client.PauseFetchPartitions(map[string][]int32{key.topic: {key.partition}})
+	}
+	for _, r := range fetched.Records {
+		// A record of the client points into the whole answer of Kafka and would keep all of it in memory.
+		r.Key, r.Value = bytes.Clone(r.Key), bytes.Clone(r.Value)
+		for i := range r.Headers {
+			r.Headers[i].Value = bytes.Clone(r.Headers[i].Value)
+		}
+		p.held += sizeOf(r)
 	}
 	p.queue = append(p.queue, fetched.Records...)
 	p.end = fetched.HighWatermark
+	if p.held >= heldMaxBytes && !p.paused {
+		p.paused = true
+		c.client.PauseFetchPartitions(map[string][]int32{key.topic: {key.partition}})
+	}
 }
 
 func (c *Consumer) work(p *partition) {
 	defer close(p.done)
 	defer p.cancel()
 	for {
-		c.mu.Lock()
-		records := p.queue
-		p.queue = nil
-		c.resume(p)
-		if len(records) == 0 {
-			if c.busy[p.topicPartition] == p {
-				delete(c.busy, p.topicPartition)
-			}
-			c.mu.Unlock()
+		r := c.next(p)
+		if r == nil {
 			return
 		}
-		c.mu.Unlock()
-		for _, r := range records {
-			c.mu.Lock()
-			p.current = r
-			c.mu.Unlock()
-			if !c.handle(p.ctx, r) {
-				return // taken away: release has already forgotten p, and the next owner starts at this record
-			}
-			c.client.MarkCommitRecords(r)
+		if !c.handle(p.ctx, r) {
+			return // taken away: release has already forgotten p, and the next owner starts at this record
 		}
+		c.client.MarkCommitRecords(r)
 	}
+}
+
+// next returns the record after p.current, nil when there is none and the partition is no longer busy.
+func (c *Consumer) next(p *partition) *kgo.Record {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if p.current != nil {
+		p.held -= sizeOf(p.current)
+		p.current = nil
+	}
+	if p.held < heldMaxBytes/2 { // early enough for the next fetch to arrive before the queue is empty
+		c.resume(p)
+	}
+	if len(p.queue) == 0 {
+		if c.busy[p.topicPartition] == p {
+			delete(c.busy, p.topicPartition)
+		}
+		return nil
+	}
+	p.current, p.queue[0] = p.queue[0], nil
+	p.queue = p.queue[1:]
+	return p.current
+}
+
+// sizeOf is about what a record needs in memory.
+func sizeOf(r *kgo.Record) int {
+	size := 400 + len(r.Key) + len(r.Value) // 400 for the structures around the bytes
+	for _, h := range r.Headers {
+		size += len(h.Value)
+	}
+	return size
 }
 
 // resume needs c.mu.
@@ -303,15 +346,18 @@ func (c *Consumer) handle(ctx context.Context, r *kgo.Record) (settled bool) {
 	}
 	// Only a real id may reach logs and traces, not whatever is in the header.
 	id, idErr := uuid.Parse(headerOf(r, "event_id"))
+	version, versionErr := strconv.ParseUint(headerOf(r, "version"), 10, 53) // what JSON numbers hold exactly
 	spanCtx, span := c.startSpan(ctx, r, id, typ)
 	defer span.End()
 	log := slog.With("topic", r.Topic, "partition", r.Partition, "offset", r.Offset, "event_id", id.String(), "type", typ)
 	attempt := func() (string, error) {
 		switch {
 		case typ == "":
-			return "", errors.New("header type is missing")
+			return "", fmt.Errorf("%w: header type is missing", ErrUnreadable)
 		case idErr != nil:
-			return "", errors.New("header event_id is missing or not a UUID")
+			return "", fmt.Errorf("%w: header event_id is missing or not a UUID", ErrUnreadable)
+		case versionErr != nil || version == 0:
+			return "", fmt.Errorf("%w: header version is missing or not an integer from 1 to 2^53-1", ErrUnreadable)
 		}
 		return c.attempt(spanCtx, handler, Event{ID: id, Type: typ, payload: r.Value})
 	}
@@ -324,11 +370,11 @@ func (c *Consumer) handle(ctx context.Context, r *kgo.Record) (settled bool) {
 			return true
 		}
 		var pause time.Duration
-		if errors.Is(err, errUnavailable) {
+		if errors.Is(err, ErrUnavailable) {
 			outages++
 			pause = backoff(outages, maxOutagePause)
-			log.ErrorContext(spanCtx, "event waits for the database, will retry", "error", ErrorText(err), "retry_in", pause.String())
-		} else if failures++; failures < maxAttempts {
+			log.ErrorContext(spanCtx, "event waits for a store, will retry", "error", ErrorText(err), "retry_in", pause.String())
+		} else if failures++; failures < maxAttempts && !errors.Is(err, ErrUnreadable) {
 			pause = backoff(failures, time.Minute)
 			log.WarnContext(spanCtx, "event failed, will retry", "error", ErrorText(err), "retry_in", pause.String())
 		} else {
@@ -348,13 +394,13 @@ func (c *Consumer) attempt(ctx context.Context, handler Handler, e Event) (outco
 	defer cancel()
 	conn, err := c.db.Acquire(ctx)
 	if err != nil {
-		return "", fmt.Errorf("%w: %w", errUnavailable, err)
+		return "", fmt.Errorf("%w: %w", ErrUnavailable, err)
 	}
 	defer conn.Release()
 	defer func() { err = blame(err, conn.Conn()) }()
 	tx, err := conn.Begin(ctx)
 	if err != nil {
-		return "", fmt.Errorf("%w: %w", errUnavailable, err)
+		return "", fmt.Errorf("%w: %w", ErrUnavailable, err)
 	}
 	defer tx.Rollback(ctx) // does nothing after a commit
 
@@ -387,13 +433,13 @@ func call(ctx context.Context, handler Handler, tx pgx.Tx, e Event) (applied boo
 	return handler(ctx, tx, e)
 }
 
-// blame decides whether the message or the database is the cause. Only errors that the data causes, and errors that the
+// blame decides whether the message or a store is the cause. Only errors that the data causes, and errors that the
 // handler returned on a working connection, count against the message. In doubt the partition waits: a message that waits
 // can still be handled, order included; one in the dead-letter topic needs a person.
 func blame(err error, conn *pgx.Conn) error {
 	var pg *pgconn.PgError
 	switch {
-	case err == nil || errors.Is(err, errUnavailable):
+	case err == nil || errors.Is(err, ErrUnavailable):
 		return err
 	case errors.As(err, &pg):
 		if blamesData(pg) {
@@ -402,7 +448,7 @@ func blame(err error, conn *pgx.Conn) error {
 	case !conn.IsClosed(): // pgx closes a connection after any network error or timeout
 		return err
 	}
-	return fmt.Errorf("%w: %w", errUnavailable, err)
+	return fmt.Errorf("%w: %w", ErrUnavailable, err)
 }
 
 // deadLetter keeps the message as it is and adds why and from where. It does not give up: a message that is neither

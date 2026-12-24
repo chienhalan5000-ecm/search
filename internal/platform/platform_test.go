@@ -1,9 +1,11 @@
 package platform
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -25,12 +27,18 @@ func TestPanicInAnEventHandlerIsAnError(t *testing.T) {
 
 func TestPanicInAnHTTPHandlerIsAProblem(t *testing.T) {
 	mux := http.NewServeMux()
-	Handle(mux, "GET /panic", func(http.ResponseWriter, *http.Request) error { panic("internal detail") })
+	Handle(mux, "GET /panic", func(http.ResponseWriter, *http.Request) error { panic(canary) })
+	var log bytes.Buffer
+	defer slog.SetDefault(slog.Default())
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&log, nil)))
 	w := httptest.NewRecorder()
 	middleware(mux).ServeHTTP(w, httptest.NewRequest("GET", "/panic", nil))
 	var got struct{ Status int }
-	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || w.Code != 500 || got.Status != 500 || strings.Contains(w.Body.String(), "internal") {
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || w.Code != 500 || got.Status != 500 || strings.Contains(w.Body.String(), canary) {
 		t.Errorf("%d %s", w.Code, w.Body)
+	}
+	if !strings.Contains(log.String(), "panic: string") || strings.Contains(log.String(), canary) {
+		t.Errorf("the log must have the type of the panic and not its value: %s", &log)
 	}
 }
 

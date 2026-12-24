@@ -5,6 +5,7 @@ package ping
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"uuid"
 
@@ -26,7 +27,7 @@ func Pinged(ctx context.Context, tx pgx.Tx, e platform.Event) (applied bool, err
 		return false, err
 	}
 	if p.ID == uuid.Nil() || p.Version < 1 {
-		return false, errors.New("payload: id and version are required")
+		return false, fmt.Errorf("%w: payload: id and version are required", platform.ErrUnreadable)
 	}
 	// The condition makes the order of arrival irrelevant: an older version never replaces a newer one.
 	tag, err := tx.Exec(ctx, `INSERT INTO dev_ping AS d (id, version) VALUES ($1, $2)
@@ -42,7 +43,7 @@ func (s *Service) Get(w http.ResponseWriter, r *http.Request) error {
 	}
 	id, err := uuid.Parse(r.PathValue("id"))
 	if err != nil {
-		return platform.Problem{Status: http.StatusBadRequest, Detail: "The id is not a UUID."}
+		return platform.Problem{Status: http.StatusUnprocessableEntity, Detail: "The id is not a UUID."}
 	}
 	p := ping{ID: id}
 	err = s.DB.QueryRow(r.Context(), "SELECT version FROM dev_ping WHERE id = $1", id).Scan(&p.Version)

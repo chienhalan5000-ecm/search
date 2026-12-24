@@ -38,7 +38,11 @@ func (p Problem) Error() string { return p.Detail }
 // Handle registers a handler that returns its error instead of writing it.
 func Handle(mux *http.ServeMux, pattern string, h func(http.ResponseWriter, *http.Request) error) {
 	mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
-		if err := h(w, r); err != nil {
+		err := h(w, r)
+		if errors.Is(err, context.Canceled) && r.Context().Err() == context.Canceled {
+			return // the client hung up: nobody reads an answer, and it is not our failure
+		}
+		if err != nil {
 			writeError(w, r, err)
 		}
 	})
@@ -47,7 +51,10 @@ func Handle(mux *http.ServeMux, pattern string, h func(http.ResponseWriter, *htt
 // HandleHealth adds /healthz, which only says that the process answers, and /readyz, which asks what the service cannot
 // work without. The container health check uses /healthz, because replacing the container does not repair a database.
 func HandleHealth(mux *http.ServeMux, ready func(context.Context) error) {
-	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { fmt.Fprintln(w, "ok") })
+	ok := func(w http.ResponseWriter) error {
+		return WriteJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+	}
+	Handle(mux, "GET /healthz", func(w http.ResponseWriter, _ *http.Request) error { return ok(w) })
 	Handle(mux, "GET /readyz", func(w http.ResponseWriter, r *http.Request) error {
 		ctx, cancel := context.WithTimeout(r.Context(), readyTimeout)
 		defer cancel()
@@ -55,8 +62,7 @@ func HandleHealth(mux *http.ServeMux, ready func(context.Context) error) {
 			slog.Warn("not ready", "error", ErrorText(err))
 			return Problem{http.StatusServiceUnavailable, "The service is not ready."}
 		}
-		fmt.Fprintln(w, "ok")
-		return nil
+		return ok(w)
 	})
 }
 
@@ -68,7 +74,7 @@ func Query(r *http.Request, allowed ...string) (url.Values, error) {
 	}
 	for name := range values {
 		if !slices.Contains(allowed, name) {
-			return nil, Problem{http.StatusBadRequest, fmt.Sprintf("Unknown query parameter %q.", name)}
+			return nil, Problem{http.StatusUnprocessableEntity, fmt.Sprintf("Unknown query parameter %q.", name)}
 		}
 	}
 	return values, nil
@@ -169,9 +175,11 @@ func middleware(mux *http.ServeMux) http.Handler {
 		resp := &response{ResponseWriter: w}
 		defer func() {
 			if v := recover(); v != nil {
-				writeError(resp, r, fmt.Errorf("panic: %v\n%s", v, debug.Stack()))
+				writeError(resp, r, fmt.Errorf("panic: %T\n%s", v, debug.Stack()))
 			}
-			span.SetAttributes(attribute.Int("http.response.status_code", resp.status))
+			if resp.status != 0 {
+				span.SetAttributes(attribute.Int("http.response.status_code", resp.status))
+			}
 			if resp.status >= 500 {
 				span.SetStatus(codes.Error, "")
 			}
