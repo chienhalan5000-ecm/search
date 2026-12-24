@@ -1,0 +1,75 @@
+# Throwaway PostgreSQL and Kafka for the tests, on their own network. Started by test/run.sh, which also creates the
+# passwords in .run/env. The same files run on the PC and in CI.
+name: ecm-dev
+
+services:
+  search-test-postgres:
+    image: postgres:18.7-alpine3.25@sha256:8b91ad9fee480dd9c050dd82285299bd6922db2a7cf19afb00fdb936ec561ce5
+    user: postgres
+    environment:
+      POSTGRES_PASSWORD: ${SEARCH_TEST_PG_PASSWORD:?}
+    tmpfs: [/var/lib/postgresql]
+    networks: [search-test]
+    mem_limit: 1g
+    healthcheck:
+      test: [CMD, pg_isready, -h, 127.0.0.1, -U, postgres]
+      interval: 2s
+      retries: 30
+
+  search-test-kafka:
+    image: apache/kafka:4.4.0@sha256:833b867a9585a141da455dc2b57431c65cbccb27f11c91f694444cca9f777e0f
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@localhost:9093
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      # ADMIN is for the tests only. PROXY is what the worker uses: SASL and ACLs like the platform, but it advertises
+      # the test container, where the tests run a TCP proxy they can cut.
+      KAFKA_LISTENERS: CONTROLLER://localhost:9093,ADMIN://:9091,PROXY://:9094
+      KAFKA_ADVERTISED_LISTENERS: ADMIN://search-test-kafka:9091,PROXY://search-test-go:9094
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,ADMIN:PLAINTEXT,PROXY:SASL_PLAINTEXT
+      KAFKA_INTER_BROKER_LISTENER_NAME: ADMIN
+      KAFKA_SASL_ENABLED_MECHANISMS: SCRAM-SHA-512
+      KAFKA_LISTENER_NAME_PROXY_SCRAM___SHA___512_SASL_JAAS_CONFIG: org.apache.kafka.common.security.scram.ScramLoginModule required;
+      KAFKA_AUTHORIZER_CLASS_NAME: org.apache.kafka.metadata.authorizer.StandardAuthorizer
+      KAFKA_SUPER_USERS: User:ANONYMOUS
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      KAFKA_HEAP_OPTS: -Xms512m -Xmx512m
+    networks: [search-test]
+    mem_limit: 1g
+    healthcheck:
+      test: [CMD, nc, -z, 127.0.0.1, "9091"]
+      interval: 2s
+      retries: 60
+
+  search-test-go:
+    build: .
+    image: ecm-dev/search-test-go
+    command: [sleep, infinity]
+    init: true
+    environment:
+      TEST_PG_HOST: search-test-postgres
+      TEST_PG_PASSWORD: ${SEARCH_TEST_PG_PASSWORD:?}
+      TEST_KAFKA_ADMIN: search-test-kafka:9091
+      TEST_KAFKA_PROXIED: search-test-kafka:9094
+      TEST_KAFKA_PASSWORD: ${SEARCH_TEST_KAFKA_PASSWORD:?}
+    volumes:
+      - ..:/src:ro
+      - search-test-go:/go
+    networks: [search-test]
+    mem_limit: 4g
+    healthcheck:
+      test: [CMD, go, version]
+      interval: 30s
+
+networks:
+  search-test:
+    name: ecm-dev-search-test
+
+volumes:
+  search-test-go:
+    name: ecm-dev-search-test-go
