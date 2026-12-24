@@ -1,0 +1,5 @@
+# Values that look like secrets and are not. One SHA-256 of the exact value per line (`betterleaks fingerprint`, or the
+# log of the failed scan), with the reason above it. Never add a real secret: replace it at its source instead.
+
+# test/run.sh: a printf format, the password is generated when it runs
+ce335f335c92de28329cea352c7520d346871eb0f984abbdb55416820a437321

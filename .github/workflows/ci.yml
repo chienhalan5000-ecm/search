@@ -2,8 +2,10 @@ name: ci
 
 on:
   pull_request:
+    paths-ignore: &docs ['**.md']
   push:
     branches: [main]
+    paths-ignore: *docs
 
 permissions:
   contents: read
@@ -12,6 +14,7 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
+# security.yml builds the images.
 jobs:
   test:
     runs-on: ubuntu-24.04
@@ -32,13 +35,3 @@ jobs:
       - name: Format, vet, staticcheck, go.mod, known vulnerabilities
         run: test/run.sh check
       - run: test/run.sh go test -race -timeout 15m ./...
-
-  image:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - run: docker build --tag search .
-      - run: docker build --tag search-migrate --target migrate .
