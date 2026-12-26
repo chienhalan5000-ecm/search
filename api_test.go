@@ -143,9 +143,10 @@ func TestErrorsAreProblemsWithoutInternals(t *testing.T) {
 
 	e.exec("ALTER TABLE dev_ping RENAME TO gone")
 	got, _ := problemOf(500, "GET", "/dev/ping/"+id)
-	if log := p.logs(); !strings.Contains(log, got.TraceID) || !strings.Contains(log, "42P01") {
-		t.Errorf("the log must have the cause and the trace id %s", got.TraceID)
-	}
+	waitFor(t, "the log to have the cause and the trace id "+got.TraceID, 5*time.Second, func() bool {
+		log := p.logs() // copied by a goroutine, so the line can come after the answer
+		return strings.Contains(log, got.TraceID) && strings.Contains(log, "42P01")
+	})
 	e.pg.set(down)
 	problemOf(503, "GET", "/dev/ping/"+id)
 }
