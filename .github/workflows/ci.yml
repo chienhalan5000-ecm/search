@@ -16,4 +16,4 @@ concurrency:
 
 jobs:
   check:
-    uses: chienhalan5000-ecm/infra/.github/workflows/go.yml@ecm-62-shared-ci
+    uses: chienhalan5000-ecm/infra/.github/workflows/go.yml@v1.0.0
