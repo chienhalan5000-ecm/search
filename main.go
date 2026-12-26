@@ -16,15 +16,17 @@ import (
 	"syscall"
 	"time"
 
+	platform "github.com/chienhalan5000-ecm/go-platform"
+
+	"github.com/chienhalan5000-ecm/search/internal/inbox"
 	"github.com/chienhalan5000-ecm/search/internal/ping"
-	"github.com/chienhalan5000-ecm/search/internal/platform"
 )
 
 // The topics of the services this one listens to, and what it does with their events. Other types are skipped.
 var topics = []string{"pricing.events"}
 
-func handlers(cfg *platform.Config) map[string]platform.Handler {
-	all := map[string]platform.Handler{
+func handlers(cfg *platform.Config) map[string]inbox.Handler {
+	all := map[string]inbox.Handler{
 		// Real events go here.
 	}
 	if cfg.Env == "dev" {
@@ -89,9 +91,9 @@ func run(command string) error {
 
 	mux := http.NewServeMux()
 	ready := db.Ping
-	var consumer *platform.Consumer
+	var consumer *inbox.Consumer
 	if command == "worker" {
-		consumer, err = platform.NewConsumer(cfg.Kafka, db, "search.worker", topics, "search.dlq", handlers(cfg))
+		consumer, err = inbox.NewConsumer(cfg.Kafka, db, "search.worker", topics, "search.dlq", handlers(cfg))
 		if err != nil {
 			return err
 		}

@@ -1,4 +1,4 @@
-package platform
+package inbox
 
 import (
 	"context"
@@ -10,6 +10,7 @@ import (
 	"time"
 	"uuid"
 
+	platform "github.com/chienhalan5000-ecm/go-platform"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/twmb/franz-go/pkg/kadm"
@@ -41,7 +42,7 @@ func TestWhoIsToBlame(t *testing.T) {
 			return true, tx.QueryRow(ctx, "SELECT -"+canary+"::numeric").Scan(&n)
 		}, "column 0"},
 		"another store is away": {func(context.Context, pgx.Tx, Event) (bool, error) {
-			return false, fmt.Errorf("product view: %w", ErrUnavailable)
+			return false, fmt.Errorf("product view: %w", platform.ErrUnavailable)
 		}, ""},
 	} {
 		t.Run(name, func(t *testing.T) {

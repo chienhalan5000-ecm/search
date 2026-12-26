@@ -16,4 +16,6 @@ concurrency:
 
 jobs:
   check:
-    uses: chienhalan5000-ecm/infra/.github/workflows/go.yml@v1.0.0
+    uses: chienhalan5000-ecm/infra/.github/workflows/go.yml@v1.2.0
+    secrets:
+      go_platform_key: ${{ secrets.GO_PLATFORM_KEY }}

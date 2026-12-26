@@ -1,4 +1,8 @@
-package platform
+// Package inbox is the Kafka consumer. It knows nothing about search and becomes a module of its own (ADR 0026).
+//
+// It needs the table processed_event in the database of the service, with the right to insert for the app role: the first
+// migration in db/migrations.
+package inbox
 
 import (
 	"bytes"
@@ -16,6 +20,7 @@ import (
 	"time"
 	"uuid"
 
+	platform "github.com/chienhalan5000-ecm/go-platform"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -25,6 +30,7 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/metric"
+	"go.opentelemetry.io/otel/propagation"
 	"go.opentelemetry.io/otel/trace"
 )
 
@@ -75,17 +81,19 @@ func (e Event) Decode(into any) error {
 //
 // An error leads to a dead letter after 5 attempts, with two exceptions:
 //   - An error that wraps ErrUnreadable leads to one at once. Decode returns such errors.
-//   - An error that wraps ErrUnavailable never does: the partition waits. PostgreSQL is recognised without it. For every
-//     other store, such as MongoDB, the handler must wrap the error itself when the store does not answer. Otherwise an
-//     outage of that store moves good events to the dead-letter topic.
+//   - An error that wraps platform.ErrUnavailable never does: the partition waits. PostgreSQL is recognised without it.
+//     For every other store, such as MongoDB, the handler must wrap the error itself when the store does not answer.
+//     Otherwise an outage of that store moves good events to the dead-letter topic.
 //
-// The text of an error goes to the log and the dead letter, so it must not quote the payload. ErrorText hides the values
-// in errors of pgx, but not those in errors of other packages, such as strconv.
+// The text of an error goes to the log and the dead letter, so it must not quote the payload. platform.ErrorText hides
+// the values in errors of pgx, but not those in errors of other packages, such as strconv.
 type Handler func(ctx context.Context, tx pgx.Tx, e Event) (applied bool, err error)
 
+var ErrUnreadable = errors.New("message cannot be read")
+
 var (
-	ErrUnavailable = errors.New("store unavailable")
-	ErrUnreadable  = errors.New("message cannot be read")
+	tracer     = otel.Tracer("ecm/platform")
+	propagator = propagation.TraceContext{}
 )
 
 // Consumer handles the events of some topics in one consumer group.
@@ -128,7 +136,7 @@ type partition struct {
 	end     int64 // offset after the last record that Kafka has
 }
 
-func NewConsumer(cfg KafkaConfig, db *pgxpool.Pool, group string, topics []string, deadLetters string,
+func NewConsumer(cfg platform.KafkaConfig, db *pgxpool.Pool, group string, topics []string, deadLetters string,
 	handlers map[string]Handler) (*Consumer, error) {
 	c := &Consumer{db: db, group: group, topics: topics, deadLetters: deadLetters, handlers: handlers,
 		busy: map[topicPartition]*partition{}}
@@ -370,16 +378,16 @@ func (c *Consumer) handle(ctx context.Context, r *kgo.Record) (settled bool) {
 			return true
 		}
 		var pause time.Duration
-		if errors.Is(err, ErrUnavailable) {
+		if errors.Is(err, platform.ErrUnavailable) {
 			outages++
 			pause = backoff(outages, maxOutagePause)
-			log.ErrorContext(spanCtx, "event waits for a store, will retry", "error", ErrorText(err), "retry_in", pause.String())
+			log.ErrorContext(spanCtx, "event waits for a store, will retry", "error", platform.ErrorText(err), "retry_in", pause.String())
 		} else if failures++; failures < maxAttempts && !errors.Is(err, ErrUnreadable) {
 			pause = backoff(failures, time.Minute)
-			log.WarnContext(spanCtx, "event failed, will retry", "error", ErrorText(err), "retry_in", pause.String())
+			log.WarnContext(spanCtx, "event failed, will retry", "error", platform.ErrorText(err), "retry_in", pause.String())
 		} else {
 			span.SetStatus(codes.Error, "")
-			return c.deadLetter(ctx, spanCtx, log, r, ErrorText(err))
+			return c.deadLetter(ctx, spanCtx, log, r, platform.ErrorText(err))
 		}
 		sleep(ctx, pause)
 	}
@@ -394,13 +402,13 @@ func (c *Consumer) attempt(ctx context.Context, handler Handler, e Event) (outco
 	defer cancel()
 	conn, err := c.db.Acquire(ctx)
 	if err != nil {
-		return "", fmt.Errorf("%w: %w", ErrUnavailable, err)
+		return "", fmt.Errorf("%w: %w", platform.ErrUnavailable, err)
 	}
 	defer conn.Release()
 	defer func() { err = blame(err, conn.Conn()) }()
 	tx, err := conn.Begin(ctx)
 	if err != nil {
-		return "", fmt.Errorf("%w: %w", ErrUnavailable, err)
+		return "", fmt.Errorf("%w: %w", platform.ErrUnavailable, err)
 	}
 	defer tx.Rollback(ctx) // does nothing after a commit
 
@@ -439,16 +447,16 @@ func call(ctx context.Context, handler Handler, tx pgx.Tx, e Event) (applied boo
 func blame(err error, conn *pgx.Conn) error {
 	var pg *pgconn.PgError
 	switch {
-	case err == nil || errors.Is(err, ErrUnavailable):
+	case err == nil || errors.Is(err, platform.ErrUnavailable):
 		return err
 	case errors.As(err, &pg):
-		if blamesData(pg) {
+		if platform.BlamesData(pg) {
 			return err
 		}
 	case !conn.IsClosed(): // pgx closes a connection after any network error or timeout
 		return err
 	}
-	return fmt.Errorf("%w: %w", ErrUnavailable, err)
+	return fmt.Errorf("%w: %w", platform.ErrUnavailable, err)
 }
 
 // deadLetter keeps the message as it is and adds why and from where. It does not give up: a message that is neither
