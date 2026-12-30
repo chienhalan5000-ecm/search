@@ -10,10 +10,9 @@ import (
 	"uuid"
 
 	platform "github.com/chienhalan5000-ecm/go-platform"
+	"github.com/chienhalan5000-ecm/inbox"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
-
-	"github.com/chienhalan5000-ecm/search/internal/inbox"
 )
 
 type ping struct {

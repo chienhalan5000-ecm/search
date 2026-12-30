@@ -245,10 +245,15 @@ func TestMigrationsUpDownUp(t *testing.T) {
 	if strings.Contains(full, "search_app INSERT schema_migrations") || !strings.Contains(full, "search_app INSERT processed_event") {
 		t.Errorf("rights of the app role:\n%s", full)
 	}
+	if e.count(`SELECT has_table_privilege('search_app', 'inbox_migrations',
+		'SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER, MAINTAIN')::int`) != 0 {
+		t.Error("the app role has a right on inbox_migrations")
+	}
 	for strings.Contains(e.dbmate("status"), "[X]") {
 		e.dbmate("rollback")
 	}
-	if got := schema(); strings.Contains(got, "processed_event") || strings.Contains(got, "dev_ping") ||
+	// processed_event stays, it belongs to the module inbox.
+	if got := schema(); !strings.Contains(got, "search_app INSERT processed_event") || strings.Contains(got, "dev_ping") ||
 		!strings.Contains(got, "search_app INSERT schema_migrations") {
 		t.Errorf("after down:\n%s", got)
 	}
