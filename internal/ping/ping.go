@@ -9,10 +9,11 @@ import (
 	"net/http"
 	"uuid"
 
+	platform "github.com/chienhalan5000-ecm/go-platform"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/chienhalan5000-ecm/search/internal/platform"
+	"github.com/chienhalan5000-ecm/search/internal/inbox"
 )
 
 type ping struct {
@@ -21,13 +22,13 @@ type ping struct {
 }
 
 // Pinged handles pricing.dev.pinged.
-func Pinged(ctx context.Context, tx pgx.Tx, e platform.Event) (applied bool, err error) {
+func Pinged(ctx context.Context, tx pgx.Tx, e inbox.Event) (applied bool, err error) {
 	var p ping
 	if err := e.Decode(&p); err != nil {
 		return false, err
 	}
 	if p.ID == uuid.Nil() || p.Version < 1 {
-		return false, fmt.Errorf("%w: payload: id and version are required", platform.ErrUnreadable)
+		return false, fmt.Errorf("%w: payload: id and version are required", inbox.ErrUnreadable)
 	}
 	// The condition makes the order of arrival irrelevant: an older version never replaces a newer one.
 	tag, err := tx.Exec(ctx, `INSERT INTO dev_ping AS d (id, version) VALUES ($1, $2)

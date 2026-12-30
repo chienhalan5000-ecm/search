@@ -34,7 +34,8 @@ A missing or wrong setting stops the process with a message that names every pro
 
 ## Test
 
-Docker is enough. The tests build the service with the race detector and run it against a real PostgreSQL and Kafka.
+Docker is enough, plus the deploy key that reads `go-platform`. On the PC it is in `/opt/ecm/secrets/go_platform_key`; elsewhere
+put it into the variable `GO_PLATFORM_KEY`. The tests build the service with the race detector and run it against a real PostgreSQL and Kafka.
 
     test/run.sh up                      # once
     test/run.sh go test -race ./...     # about 4 minutes; add -run TestSameEventTwice for one test
@@ -45,10 +46,13 @@ Docker is enough. The tests build the service with the race detector and run it 
 
 - `main.go`: the commands, and the two lists to extend: `routes` for HTTP and `handlers` for events.
 - `internal/ping`: the sample feature. A feature is one package with its HTTP handlers, event handlers and SQL.
-- `internal/platform`: settings, telemetry, HTTP and the Kafka consumer. It knows nothing about search. A service that
-  copies it for a consumer also needs the table `processed_event` from the first migration.
+- `internal/inbox`: the Kafka consumer. It knows nothing about search and becomes a module of its own (ADR 0026).
+- `modules`: the download of the Go modules, for the image and the tests, with the public key of `github.com`.
 - `db/migrations`: dbmate, plain SQL, up and down. Never change one that is on `main`.
 - `*_test.go`: the tests of the running service; `harness_test.go` has the database, Kafka, collector and faults.
+
+Settings, telemetry, HTTP and PostgreSQL come from [go-platform](https://github.com/chienhalan5000-ecm/go-platform), a private
+module with versions. Its README says how to take a new version.
 
 ## Add a feature
 
@@ -66,7 +70,7 @@ the SQL, as `ping.Pinged` does. Its error decides what happens to the message:
 
 | The handler returns | What happens |
 |---|---|
-| an error of `Decode`, or one that wraps `platform.ErrUnreadable` | `search.dlq` at once |
+| an error of `Decode`, or one that wraps `inbox.ErrUnreadable` | `search.dlq` at once |
 | an error that wraps `platform.ErrUnavailable` | the partition waits. Use it when a store other than PostgreSQL, such as MongoDB, does not answer; without it an outage moves good events to `search.dlq` |
 | any other error, or a refusal of PostgreSQL because of the data | 5 attempts in about 3 seconds, then `search.dlq` |
 | a PostgreSQL that is away, full, or lacks a table or a right | the partition waits; the handler has to do nothing |

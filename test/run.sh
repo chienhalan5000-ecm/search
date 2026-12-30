@@ -17,7 +17,14 @@ in_go() { docker exec ecm-dev-search-test-go-1 "$@"; }
 
 case "${1:?up, go, check or down}" in
 up)
+  # The deploy key of go-platform: a variable in CI, a file on the PC. Not exported, so no other command here gets it.
+  key=${GO_PLATFORM_KEY:-$(cat /opt/ecm/secrets/go_platform_key)}
+  unset GO_PLATFORM_KEY
   dc up -d --build --wait search-test-postgres search-test-kafka search-test-go
+  # In the container it is in memory only, during the download. ssh refuses a key without its last line break, and
+  # `gh secret set` drops that one.
+  printf '%s\n' "$key" | docker exec -i ecm-dev-search-test-go-1 sh -c \
+    'umask 077; trap "rm -f /dev/shm/key" EXIT; cat > /dev/shm/key; sh modules/download.sh /dev/shm/key'
   # The password goes through stdin so it does not show in the process list of the host.
   . .run/env
   printf 'SCRAM-SHA-512=[password=%s]' "$SEARCH_TEST_KAFKA_PASSWORD" | docker exec -i ecm-dev-search-test-kafka-1 sh -c \

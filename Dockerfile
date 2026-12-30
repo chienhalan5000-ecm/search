@@ -1,7 +1,8 @@
 FROM golang:1.27.5-trixie@sha256:9e90ede802d84ae4c908cea5ebd9751386bd5c925d94e51c45b38844341e4e50 AS build
 WORKDIR /src
 COPY go.mod go.sum ./
-RUN go mod download
+COPY modules ./modules
+RUN --mount=type=secret,id=go_platform_key,required=true sh modules/download.sh /run/secrets/go_platform_key
 COPY . .
 RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /search .
 
