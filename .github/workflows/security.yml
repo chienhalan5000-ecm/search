@@ -18,10 +18,11 @@ concurrency:
 
 jobs:
   scan:
-    uses: chienhalan5000-ecm/infra/.github/workflows/security-scan.yml@v1.3.0
+    uses: chienhalan5000-ecm/infra/.github/workflows/security-scan.yml@v1.6.0
     with:
       images: |
         .
         . migrate
     secrets:
       go_platform_key: ${{ secrets.GO_PLATFORM_KEY }}
+      inbox_key: ${{ secrets.INBOX_KEY }}
