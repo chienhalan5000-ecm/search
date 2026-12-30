@@ -3,7 +3,7 @@ module github.com/chienhalan5000-ecm/search
 go 1.27.0
 
 require (
-	github.com/chienhalan5000-ecm/go-platform v0.0.0-20261226142959-f8112e41bd6a
+	github.com/chienhalan5000-ecm/go-platform v0.1.0
 	github.com/jackc/pgx/v5 v5.13.0
 	github.com/twmb/franz-go v1.22.4
 	github.com/twmb/franz-go/pkg/kadm v1.20.1
