@@ -258,6 +258,6 @@ Not done:
 - The worker inside its memory limit under load: the peak is the RSS of the process, without a container limit.
 - A stop in under 9 s when Kafka goes silent in the middle of a rebalance and PostgreSQL is silent too: one more commit runs into
   its limit, and the process ends itself after 9 s with exit code 1. Its events come again, which is harmless.
-- Days of running. `processed_event` grows without a cleanup (ECM-65).
+- Days of running.
 - A crash of PostgreSQL itself; its connections were only cut or silent.
 - Image scan with Trivy and OSV-Scanner.
