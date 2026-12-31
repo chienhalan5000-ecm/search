@@ -56,7 +56,8 @@ The tests build the service with the race detector and run it against a real Pos
 
 Settings, telemetry, HTTP and PostgreSQL come from [go-platform](https://github.com/chienhalan5000-ecm/go-platform), the Kafka
 consumer and its table `processed_event` from [inbox](https://github.com/chienhalan5000-ecm/inbox) (ADR 0026). Both are private modules
-with versions. The README of `go-platform` says how to take a new version.
+with versions. The README of `go-platform` says how to take a new version. Run `test/run.sh up` again after that: only `up` downloads
+modules with the deploy keys. Without it the tests stop with `could not read Username for 'https://github.com'`.
 
 ## Add a feature
 
