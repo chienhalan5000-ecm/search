@@ -18,6 +18,8 @@ After the changes of the review (see below):
 The last edits after that were comments and a line break. Once more on the final code: 41 x PASS, 264.180s and 9.230s.
 `test/run.sh check` found nothing.
 
+Since ECM-61 the consumer is the module `inbox`, and `WhoIsToBlame` runs there. The numbers in this file are from before.
+
 The tests start the real binary, built with the race detector. After every process the harness checks its log: no race, no
 password, nothing from a payload, every line is JSON.
 
@@ -60,7 +62,7 @@ An independent review found these points. Each got a test that failed first, exc
 | `handlers()` is nil in production | `ProductionHandlesEverythingButTheSample` | Only the sample depends on `APP_ENV`. `routes()` was right already |
 | 422, and JSON from the health endpoints | `ErrorsAreProblems`, `HealthAndReadiness` | As in the contract. A query string that cannot be parsed stays a 400 |
 | Stopping can take 13 s, not 9 | `StopWhenNothingAnswers`: exit code 1 after 9 s | The limits add up to 8.5 s, measured 7.9 to 8.0 s |
-| `processed_event` is not mentioned | No test, it is a comment | In the package comment and the README |
+| `processed_event` is not mentioned | No test, it is a comment | In the package comment of `inbox` |
 
 Found on the way: while the worker gives partitions away, its other events did not know about a stop and began new attempts
 (`StopDuringARebalance`: 8 attempts ended after the stop, 6 were running). They end with the stop now.
@@ -256,6 +258,6 @@ Not done:
 - The worker inside its memory limit under load: the peak is the RSS of the process, without a container limit.
 - A stop in under 9 s when Kafka goes silent in the middle of a rebalance and PostgreSQL is silent too: one more commit runs into
   its limit, and the process ends itself after 9 s with exit code 1. Its events come again, which is harmless.
-- Days of running. `processed_event` grows without a cleanup (see the comment in the migration).
+- Days of running. `processed_event` grows without a cleanup (ECM-65).
 - A crash of PostgreSQL itself; its connections were only cut or silent.
 - Image scan with Trivy and OSV-Scanner.

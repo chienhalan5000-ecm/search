@@ -34,8 +34,10 @@ A missing or wrong setting stops the process with a message that names every pro
 
 ## Test
 
-Docker is enough, plus the deploy key that reads `go-platform`. On the PC it is in `/opt/ecm/secrets/go_platform_key`; elsewhere
-put it into the variable `GO_PLATFORM_KEY`. The tests build the service with the race detector and run it against a real PostgreSQL and Kafka.
+Docker is enough, plus the deploy keys that read the private modules `go-platform` and `inbox`. On the PC they are in
+`/opt/ecm/secrets`, as `go_platform_key` and `inbox_key`; elsewhere put them into the variables `GO_PLATFORM_KEY` and `INBOX_KEY`.
+[deploy-key.sh](https://github.com/chienhalan5000-ecm/infra/blob/main/tools/git/deploy-key.sh) in `infra` makes the keys and gives them to CI.
+The tests build the service with the race detector and run it against a real PostgreSQL and Kafka.
 
     test/run.sh up                      # once
     test/run.sh go test -race ./...     # about 4 minutes; add -run TestSameEventTwice for one test
@@ -46,13 +48,16 @@ put it into the variable `GO_PLATFORM_KEY`. The tests build the service with the
 
 - `main.go`: the commands, and the two lists to extend: `routes` for HTTP and `handlers` for events.
 - `internal/ping`: the sample feature. A feature is one package with its HTTP handlers, event handlers and SQL.
-- `internal/inbox`: the Kafka consumer. It knows nothing about search and becomes a module of its own (ADR 0026).
-- `modules`: the download of the Go modules, for the image and the tests, with the public key of `github.com`.
-- `db/migrations`: dbmate, plain SQL, up and down. Never change one that is on `main`.
+- `modules`: the download of the Go modules, for the image and the tests, with the public key of `github.com`. Each private
+  module has its own deploy key.
+- `db/migrations`: dbmate, plain SQL, up and down. Never change one that is on `main`. The image `migrate` creates the table
+  `processed_event` first, with `migrate.sh` of `inbox`.
 - `*_test.go`: the tests of the running service; `harness_test.go` has the database, Kafka, collector and faults.
 
-Settings, telemetry, HTTP and PostgreSQL come from [go-platform](https://github.com/chienhalan5000-ecm/go-platform), a private
-module with versions. Its README says how to take a new version.
+Settings, telemetry, HTTP and PostgreSQL come from [go-platform](https://github.com/chienhalan5000-ecm/go-platform), the Kafka
+consumer and its table `processed_event` from [inbox](https://github.com/chienhalan5000-ecm/inbox) (ADR 0026). Both are private modules
+with versions. The README of `go-platform` says how to take a new version. Run `test/run.sh up` again after that: only `up` downloads
+modules with the deploy keys. Without it the tests stop with `could not read Username for 'https://github.com'`.
 
 ## Add a feature
 
@@ -66,25 +71,8 @@ An HTTP handler returns its error. A `platform.Problem` is shown to the client; 
 but is not accepted is a 422, for example a malformed id.
 
 An event handler gets a transaction and must do all its work in it, because it can run more than once. Compare versions in
-the SQL, as `ping.Pinged` does. Its error decides what happens to the message:
-
-| The handler returns | What happens |
-|---|---|
-| an error of `Decode`, or one that wraps `inbox.ErrUnreadable` | `search.dlq` at once |
-| an error that wraps `platform.ErrUnavailable` | the partition waits. Use it when a store other than PostgreSQL, such as MongoDB, does not answer; without it an outage moves good events to `search.dlq` |
-| any other error, or a refusal of PostgreSQL because of the data | 5 attempts in about 3 seconds, then `search.dlq` |
-| a PostgreSQL that is away, full, or lacks a table or a right | the partition waits; the handler has to do nothing |
-
-Error texts go to the log and the dead letter, so they must not quote the payload. Values in errors of pgx are hidden, those
-in errors of `strconv` and other packages are not. The consumer promises:
-
-- An event is stored once, however often it is delivered.
-- Events of one key are handled in order. A failing event holds up only its own partition.
-- A message without a valid `event_id`, `type` or `version` (1 to 2^53-1) goes to `search.dlq` at once. A type without a
-  handler is skipped and counted.
-- A dead letter is the unchanged message with the headers `dlq_reason`, `dlq_topic`, `dlq_partition` and `dlq_offset`. Its
-  `event_id` is not saved, so it can be sent again after a repair.
-- Each partition holds up to about 512 kB of waiting messages, or one larger message.
+the SQL, as `ping.Pinged` does. What its error does to the message, and what the consumer promises, is in the README of
+[inbox](https://github.com/chienhalan5000-ecm/inbox).
 
 ## Watch
 

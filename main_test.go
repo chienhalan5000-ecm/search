@@ -7,8 +7,7 @@ import (
 	"testing"
 
 	platform "github.com/chienhalan5000-ecm/go-platform"
-
-	"github.com/chienhalan5000-ecm/search/internal/inbox"
+	"github.com/chienhalan5000-ecm/inbox"
 )
 
 // Only the sample may depend on APP_ENV. A real event that is handled in dev alone would be skipped in production.

@@ -55,6 +55,7 @@ const (
 
 var (
 	searchBin string
+	inboxDir  string // the module inbox, in the version of go.mod
 	kafkaLink = &proxy{framed: true}
 	kafka     *kgo.Client // admin
 	admin     *kadm.Client
@@ -70,6 +71,9 @@ func TestMain(m *testing.M) {
 		fmt.Fprintf(os.Stderr, "build: %s\n", out)
 		os.Exit(1)
 	}
+	out, err := exec.Command("go", "list", "-m", "-f", "{{.Dir}}", "github.com/chienhalan5000-ecm/inbox").Output()
+	must(err)
+	inboxDir = strings.TrimSpace(string(out))
 	must(kafkaLink.listen(":9094", os.Getenv("TEST_KAFKA_PROXIED")))
 	kafka, err = kgo.NewClient(kgo.SeedBrokers(os.Getenv("TEST_KAFKA_ADMIN")), kgo.RecordPartitioner(kgo.ManualPartitioner()),
 		kgo.ProducerBatchCompression(kgo.NoCompression()), // like the relay
@@ -174,6 +178,7 @@ func newEnv(t testing.TB) *env {
 	e.exec(`REVOKE ALL ON SCHEMA public FROM PUBLIC; GRANT USAGE ON SCHEMA public TO search_app;
 		ALTER DEFAULT PRIVILEGES FOR ROLE search_migrate IN SCHEMA public
 			GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO search_app`)
+	e.migrate("sh", filepath.Join(inboxDir, "migrate.sh")) // first, like the image
 	e.dbmate("--migration-lock", "migrate", "--strict")
 	// Every accepted write of dev_ping, in order.
 	e.exec(`CREATE TABLE audit (seq bigserial, id uuid, version bigint);
@@ -189,11 +194,17 @@ func newEnv(t testing.TB) *env {
 
 func (e *env) dbmate(args ...string) string {
 	e.t.Helper()
-	cmd := exec.Command("dbmate", append([]string{"--no-dump-schema"}, args...)...)
-	cmd.Env = []string{"DATABASE_URL=" + dsn("search_migrate", appPass, os.Getenv("TEST_PG_HOST")+":5432", e.name)}
+	return e.migrate("dbmate", append([]string{"--no-dump-schema"}, args...)...)
+}
+
+// migrate runs a command as search_migrate.
+func (e *env) migrate(name string, args ...string) string {
+	e.t.Helper()
+	cmd := exec.Command(name, args...)
+	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "DATABASE_URL=" + dsn("search_migrate", appPass, os.Getenv("TEST_PG_HOST")+":5432", e.name)}
 	out, err := cmd.CombinedOutput()
 	if err != nil {
-		e.t.Fatalf("dbmate %v: %v\n%s", args, err, out)
+		e.t.Fatalf("%s %v: %v\n%s", name, args, err, out)
 	}
 	return string(out)
 }

@@ -25,3 +25,4 @@ jobs:
         . migrate
     secrets:
       go_platform_key: ${{ secrets.GO_PLATFORM_KEY }}
+      inbox_key: ${{ secrets.INBOX_KEY }}

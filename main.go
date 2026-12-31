@@ -17,8 +17,8 @@ import (
 	"time"
 
 	platform "github.com/chienhalan5000-ecm/go-platform"
+	"github.com/chienhalan5000-ecm/inbox"
 
-	"github.com/chienhalan5000-ecm/search/internal/inbox"
 	"github.com/chienhalan5000-ecm/search/internal/ping"
 )
 
