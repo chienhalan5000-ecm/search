@@ -41,7 +41,7 @@ The tests build the service with the race detector and run it against a real Pos
 
     test/run.sh up                      # once
     test/run.sh go test -race ./...     # about 4 minutes; add -run TestSameEventTwice for one test
-    test/run.sh check                   # format, vet, staticcheck, go.mod, known vulnerabilities
+    ../infra/ci/go/check.sh             # format, vet, staticcheck, go.mod, known vulnerabilities: the file that CI runs
     test/run.sh down
 
 ## Layout
