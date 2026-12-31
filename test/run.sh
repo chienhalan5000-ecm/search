@@ -2,7 +2,8 @@
 # Runs the tests in containers; needs Docker only. From any directory:
 #   test/run.sh up            start PostgreSQL, Kafka and the Go container
 #   test/run.sh go <args>     run the go command, for example: go test -race ./...
-#   test/run.sh check         format, vet, staticcheck, go.mod, known vulnerabilities
+#   test/run.sh exec <command>  run a command in the Go container; the shared checks of the CI use it: ../infra/ci/go/check.sh
+#   test/run.sh check         checks of this repo only, there are none
 #   test/run.sh down          remove exactly what "up" created
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -15,7 +16,7 @@ fi
 dc() { docker compose --env-file .run/env -f test/compose.yml "$@"; }
 in_go() { docker exec ecm-dev-search-test-go-1 "$@"; }
 
-case "${1:?up, go, check or down}" in
+case "${1:?up, go, exec, check or down}" in
 up)
   # The deploy key of go-platform: a variable in CI, a file on the PC. Not exported, so no other command here gets it.
   key=${GO_PLATFORM_KEY:-$(cat /opt/ecm/secrets/go_platform_key)}
@@ -40,13 +41,12 @@ go)
   shift
   in_go go "$@"
   ;;
+exec)
+  shift
+  in_go "$@"
+  ;;
 check)
-  unformatted=$(in_go gofmt -l .)
-  [ -z "$unformatted" ] || { echo "not formatted: $unformatted" >&2; exit 1; }
-  in_go go vet ./...
-  in_go go mod tidy -diff
-  in_go go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 ./...
-  in_go go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
+  echo "nothing here, the shared checks are all: ../infra/ci/go/check.sh"
   ;;
 down)
   dc rm -sfv search-test-postgres search-test-kafka search-test-go
@@ -55,7 +55,7 @@ down)
   rm -rf .run
   ;;
 *)
-  echo "usage: test/run.sh up | go <args> | check | down" >&2
+  echo "usage: test/run.sh up | go <args> | exec <command> | check | down" >&2
   exit 2
   ;;
 esac
