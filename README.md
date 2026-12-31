@@ -52,7 +52,8 @@ put it into the variable `GO_PLATFORM_KEY`. The tests build the service with the
 - `*_test.go`: the tests of the running service; `harness_test.go` has the database, Kafka, collector and faults.
 
 Settings, telemetry, HTTP and PostgreSQL come from [go-platform](https://github.com/chienhalan5000-ecm/go-platform), a private
-module with versions. Its README says how to take a new version.
+module with versions. Its README says how to take a new version. Run `test/run.sh up` again after that: only `up` downloads modules
+with the deploy key. Without it the tests stop with `could not read Username for 'https://github.com'`.
 
 ## Add a feature
 
@@ -75,8 +76,9 @@ the SQL, as `ping.Pinged` does. Its error decides what happens to the message:
 | any other error, or a refusal of PostgreSQL because of the data | 5 attempts in about 3 seconds, then `search.dlq` |
 | a PostgreSQL that is away, full, or lacks a table or a right | the partition waits; the handler has to do nothing |
 
-Error texts go to the log and the dead letter, so they must not quote the payload. Values in errors of pgx are hidden, those
-in errors of `strconv` and other packages are not. The consumer promises:
+Error texts go to the log and the dead letter, so they must not quote the payload. `platform.ErrorText` hides the values in errors of
+pgx, `strconv` and URLs, not those in errors of other packages, such as `encoding/json`; the README of go-platform has the list. The
+consumer promises:
 
 - An event is stored once, however often it is delivered.
 - Events of one key are handled in order. A failing event holds up only its own partition.
