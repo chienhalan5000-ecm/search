@@ -2,8 +2,8 @@ github.com/cenkalti/backoff/v7 v7.0.3 h1:oJlXCmDgfNcGYViwioz1cZ1kHebejP4OLfJ/gqM
 github.com/cenkalti/backoff/v7 v7.0.3/go.mod h1:qcKBGwsu4hpxHtQ8tWYsQ+ifzx2+sS+Xx/3jfe30lI8=
 github.com/cespare/xxhash/v2 v2.3.0 h1:UL815xU9SqsFlibzuggzjXhog7bL6oX9BbNZnL2UFvs=
 github.com/cespare/xxhash/v2 v2.3.0/go.mod h1:VGX0DQ3Q6kWi7AoAeZDth3/j3BFtOZR5XLFGgcrjCOs=
-github.com/chienhalan5000-ecm/go-platform v0.1.1 h1:iOOSp3lpbF7bu8E4WDcKNhCEzz6S19uP4RFnTW/SMj0=
-github.com/chienhalan5000-ecm/go-platform v0.1.1/go.mod h1:ld8pLu8aOFREC+hOIjV+tLTR5oX4juCfD1hlaGQLiNY=
+github.com/chienhalan5000-ecm/go-platform v0.1.2 h1:eYsnQc+a+Hz2O6ssTnfawIvs8sVBDiAb85JCL2pHnNw=
+github.com/chienhalan5000-ecm/go-platform v0.1.2/go.mod h1:ld8pLu8aOFREC+hOIjV+tLTR5oX4juCfD1hlaGQLiNY=
 github.com/chienhalan5000-ecm/inbox v0.1.1 h1:IXIN/2TscRu+P1bkE//f8gKVGncSbLaaJZadv9pFKzo=
 github.com/chienhalan5000-ecm/inbox v0.1.1/go.mod h1:p6dFn7OhYOdSGwOOpALfeBuIe50Wv9ybenSzt3mFaWI=
 github.com/davecgh/go-spew v1.1.0/go.mod h1:J7Y8YcW2NihsgmVo/mv3lAwl/skON4iLHjSsI+c5H38=
