@@ -4,7 +4,7 @@ go 1.27.0
 
 require (
 	github.com/chienhalan5000-ecm/go-platform v0.1.0
-	github.com/chienhalan5000-ecm/inbox v0.0.0-20261230173733-d8c32baff348
+	github.com/chienhalan5000-ecm/inbox v0.0.0-20261231011750-34f9ee33dd18
 	github.com/jackc/pgx/v5 v5.13.0
 	github.com/twmb/franz-go v1.22.4
 	github.com/twmb/franz-go/pkg/kadm v1.20.1
