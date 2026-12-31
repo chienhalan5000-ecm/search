@@ -86,7 +86,7 @@ func (e Event) Decode(into any) error {
 //     Otherwise an outage of that store moves good events to the dead-letter topic.
 //
 // The text of an error goes to the log and the dead letter, so it must not quote the payload. platform.ErrorText hides
-// the values in errors of pgx, but not those in errors of other packages, such as strconv.
+// the values in the errors that the README of go-platform lists, not those in others, such as encoding/json.
 type Handler func(ctx context.Context, tx pgx.Tx, e Event) (applied bool, err error)
 
 var ErrUnreadable = errors.New("message cannot be read")
