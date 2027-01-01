@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"math/rand"
 	"os"
@@ -15,6 +16,7 @@ import (
 	"time"
 	"uuid"
 
+	"github.com/chienhalan5000-ecm/contracts"
 	"github.com/jackc/pgx/v5"
 	"github.com/twmb/franz-go/pkg/kadm"
 	"github.com/twmb/franz-go/pkg/kgo"
@@ -50,6 +52,36 @@ func TestOldVersionAfterNew(t *testing.T) {
 		t.Errorf("%d writes and %d processed events, want 2 and 4", n, e.processed())
 	}
 	waitFor(t, "2 counted stale events", 5*time.Second, func() bool { return e.otlp.metric("ecm.consumer.stale") == 2 })
+}
+
+// The examples of the contract are what pricing promises to send.
+func TestExamplesOfTheContract(t *testing.T) {
+	e := newEnv(t)
+	e.ready("worker")
+	file, err := contracts.Files.ReadFile("events/pricing/pricing.dev.pinged.schema.json")
+	check(t, err)
+	var schema struct{ Examples []json.RawMessage }
+	check(t, json.Unmarshal(file, &schema))
+	if len(schema.Examples) == 0 {
+		t.Fatal("the contract has no example")
+	}
+	for i, example := range schema.Examples {
+		var want struct {
+			ID      uuid.UUID
+			Version int
+		}
+		check(t, json.Unmarshal(example, &want))
+		ev := pinged(want.ID, want.Version)
+		ev.payload = string(example)
+		publish(t, ev)
+		waitCommitted(t, i+1, 10*time.Second)
+		if got := e.version(want.ID); got != want.Version {
+			t.Errorf("example %d: version %d, want %d", i, got, want.Version)
+		}
+	}
+	if n := len(deadLetters(t)); n != 0 {
+		t.Errorf("%d dead letters, want 0", n)
+	}
 }
 
 func TestUnknownTypeIsSkipped(t *testing.T) {

@@ -3,6 +3,7 @@ module github.com/chienhalan5000-ecm/search
 go 1.27.0
 
 require (
+	github.com/chienhalan5000-ecm/contracts v0.2.0
 	github.com/chienhalan5000-ecm/go-platform v0.1.2
 	github.com/chienhalan5000-ecm/inbox v0.1.2
 	github.com/jackc/pgx/v5 v5.13.0

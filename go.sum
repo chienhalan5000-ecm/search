@@ -2,6 +2,8 @@ github.com/cenkalti/backoff/v7 v7.0.3 h1:oJlXCmDgfNcGYViwioz1cZ1kHebejP4OLfJ/gqM
 github.com/cenkalti/backoff/v7 v7.0.3/go.mod h1:qcKBGwsu4hpxHtQ8tWYsQ+ifzx2+sS+Xx/3jfe30lI8=
 github.com/cespare/xxhash/v2 v2.3.0 h1:UL815xU9SqsFlibzuggzjXhog7bL6oX9BbNZnL2UFvs=
 github.com/cespare/xxhash/v2 v2.3.0/go.mod h1:VGX0DQ3Q6kWi7AoAeZDth3/j3BFtOZR5XLFGgcrjCOs=
+github.com/chienhalan5000-ecm/contracts v0.2.0 h1:Lgm86qPiVjdrPyevUf9xA7t6J0ofA2LpOZOClQ8Bsk8=
+github.com/chienhalan5000-ecm/contracts v0.2.0/go.mod h1:ak5lvR+O/gY/bUK7wBVhRunoWDL/Ghu+Af7rp+4p6CA=
 github.com/chienhalan5000-ecm/go-platform v0.1.2 h1:eYsnQc+a+Hz2O6ssTnfawIvs8sVBDiAb85JCL2pHnNw=
 github.com/chienhalan5000-ecm/go-platform v0.1.2/go.mod h1:ld8pLu8aOFREC+hOIjV+tLTR5oX4juCfD1hlaGQLiNY=
 github.com/chienhalan5000-ecm/inbox v0.1.2 h1:7DSeXITJqdBrOi8O8c+ECWnq8JacWZU9aEYVTess22w=
