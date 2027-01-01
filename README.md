@@ -70,6 +70,9 @@ An event handler gets a transaction and must do all its work in it, because it c
 the SQL, as `ping.Pinged` does. What its error does to the message, and what the consumer promises, is in the README of
 [inbox](https://github.com/chienhalan5000-ecm/inbox).
 
+The schemas of the events come from the public module [contracts](https://github.com/chienhalan5000-ecm/contracts), which only the tests
+import. Publish the examples of each event that the service handles, as `TestExamplesOfTheContract` does. Never copy a schema.
+
 ## Watch
 
 Metrics go to the collector over OTLP, per topic:
