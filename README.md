@@ -34,9 +34,7 @@ A missing or wrong setting stops the process with a message that names every pro
 
 ## Test
 
-Docker is enough, plus the deploy keys that read the private modules `go-platform` and `inbox`. On the PC they are in
-`/opt/ecm/secrets`, as `go_platform_key` and `inbox_key`; elsewhere put them into the variables `GO_PLATFORM_KEY` and `INBOX_KEY`.
-[deploy-key.sh](https://github.com/chienhalan5000-ecm/infra/blob/main/tools/git/deploy-key.sh) in `infra` makes the keys and gives them to CI.
+Docker is enough, no key or token is needed.
 The tests build the service with the race detector and run it against a real PostgreSQL and Kafka.
 
     test/run.sh up                      # once
@@ -48,16 +46,14 @@ The tests build the service with the race detector and run it against a real Pos
 
 - `main.go`: the commands, and the two lists to extend: `routes` for HTTP and `handlers` for events.
 - `internal/ping`: the sample feature. A feature is one package with its HTTP handlers, event handlers and SQL.
-- `modules`: the download of the Go modules, for the image and the tests, with the public key of `github.com`. Each private
-  module has its own deploy key.
 - `db/migrations`: dbmate, plain SQL, up and down. Never change one that is on `main`. The image `migrate` creates the table
   `processed_event` first, with `migrate.sh` of `inbox`.
 - `*_test.go`: the tests of the running service; `harness_test.go` has the database, Kafka, collector and faults.
 
 Settings, telemetry, HTTP and PostgreSQL come from [go-platform](https://github.com/chienhalan5000-ecm/go-platform), the Kafka
-consumer and its table `processed_event` from [inbox](https://github.com/chienhalan5000-ecm/inbox) (ADR 0026). Both are private modules
-with versions. The README of `go-platform` says how to take a new version. Run `test/run.sh up` again after that: only `up` downloads
-modules with the deploy keys. Without it the tests stop with `could not read Username for 'https://github.com'`.
+consumer and its table `processed_event` from [inbox](https://github.com/chienhalan5000-ecm/inbox) (ADR 0026). Both are public modules
+with versions. The README of `go-platform` says how to take a new version. Run `test/run.sh up` again after that, it downloads the
+modules.
 
 ## Add a feature
 
