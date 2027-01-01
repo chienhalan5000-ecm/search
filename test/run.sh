@@ -2,7 +2,7 @@
 # Runs the tests in containers; needs Docker only. From any directory:
 #   test/run.sh up            start PostgreSQL, Kafka and the Go container
 #   test/run.sh go <args>     run the go command, for example: go test -race ./...
-#   test/run.sh exec <command>  run a command in the Go container; the shared checks of the CI use it: ../infra/ci/go/check.sh
+#   test/run.sh exec <command>  run a command in the Go container; the shared checks of the CI use it: ../ci/go/check.sh
 #   test/run.sh check         checks of this repo only, there are none
 #   test/run.sh down          remove exactly what "up" created
 set -euo pipefail
@@ -50,7 +50,7 @@ exec)
   in_go "$@"
   ;;
 check)
-  echo "nothing here, the shared checks are all: ../infra/ci/go/check.sh"
+  echo "nothing here, the shared checks are all: ../ci/go/check.sh"
   ;;
 down)
   dc rm -sfv search-test-postgres search-test-kafka search-test-go
