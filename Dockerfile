@@ -1,9 +1,7 @@
 FROM golang:1.27.5-trixie@sha256:9e90ede802d84ae4c908cea5ebd9751386bd5c925d94e51c45b38844341e4e50 AS modules
 WORKDIR /src
 COPY go.mod go.sum ./
-COPY modules ./modules
-RUN --mount=type=secret,id=go_platform_key,required=true --mount=type=secret,id=inbox_key,required=true \
-  sh modules/download.sh /run/secrets
+RUN go mod download
 RUN inbox=$(go list -m -f '{{.Dir}}' github.com/chienhalan5000-ecm/inbox) && mkdir /inbox && \
   cp -r "$inbox/migrate.sh" "$inbox/migrations" /inbox
 

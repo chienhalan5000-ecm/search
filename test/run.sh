@@ -18,18 +18,8 @@ in_go() { docker exec ecm-dev-search-test-go-1 "$@"; }
 
 case "${1:?up, go, exec, check or down}" in
 up)
-  # The deploy keys of the private modules: variables in CI, files on the PC. Not exported, so no other command here gets them.
-  platform_key=${GO_PLATFORM_KEY:-$(cat /opt/ecm/secrets/go_platform_key)}
-  inbox_key=${INBOX_KEY:-$(cat /opt/ecm/secrets/inbox_key)}
-  unset GO_PLATFORM_KEY INBOX_KEY
   dc up -d --build --wait search-test-postgres search-test-kafka search-test-go
-  # In the container they are in memory only, during the download. One line of base64 for each key. ssh refuses a key without
-  # its last line break, and `gh secret set` drops that one; `<<<` adds it.
-  for key in "$platform_key" "$inbox_key"; do base64 -w0 <<< "$key"; echo; done |
-    docker exec -i ecm-dev-search-test-go-1 sh -ec '
-      umask 077; keys=$(mktemp -d /dev/shm/keys.XXXX); trap "rm -rf $keys" EXIT
-      for name in go_platform_key inbox_key; do read -r line; echo "$line" | base64 -d > "$keys/$name"; done
-      sh modules/download.sh "$keys"'
+  in_go go mod download
   # The password goes through stdin so it does not show in the process list of the host.
   . .run/env
   printf 'SCRAM-SHA-512=[password=%s]' "$SEARCH_TEST_KAFKA_PASSWORD" | docker exec -i ecm-dev-search-test-kafka-1 sh -c \
